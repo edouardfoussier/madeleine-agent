@@ -1,0 +1,36 @@
+[project]
+enable_telemetry = false
+user_env = []
+session_timeout = 3600
+cache = false
+allow_origins = ["*"]
+
+[features]
+unsafe_allow_html = false
+latex = false
+auto_tag_thread = true
+
+[features.audio]
+enabled = false
+
+[UI]
+name = "Madeleine Agent"
+description = "🥐 Assistant IA pour Madeleine Croûton, boulangère à Saint-Germain-des-Croissants"
+default_collapse_content = true
+cot = "tool_call"
+
+[UI.theme]
+default = "light"
+layout = "default"
+
+[UI.theme.light]
+background = "#FFF8F0"
+paper = "#FFFFFF"
+
+[UI.theme.light.primary]
+main = "#B5651D"
+dark = "#8B4513"
+light = "#E0A879"
+
+[meta]
+generated_by = "madeleine-agent"
