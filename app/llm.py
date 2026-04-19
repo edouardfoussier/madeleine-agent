@@ -34,6 +34,11 @@ def _build(provider: Provider, settings: Settings) -> BaseChatModel:
             temperature=0.3,
             timeout=60,
             max_retries=1,
+            # Gemma 4 ships an internal "thinking" pass enabled by default in
+            # llama.cpp / Ollama. It costs 5–10 s/turn for ~no benefit on the
+            # tool-calling we do here. Disable it via the OpenAI-compat
+            # extra_body. Ignored by Anthropic/OpenAI/non-Gemma servers.
+            extra_body={"think": False},
         )
     if provider == "anthropic":
         if not settings.anthropic_api_key:

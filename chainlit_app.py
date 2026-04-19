@@ -23,6 +23,7 @@ from langchain_core.messages import AIMessageChunk, HumanMessage
 from app.agent import build_agent, default_config
 from app.config import get_settings
 from app.llm import build_llm_for_provider
+from app.observability.langfuse_setup import get_langfuse_callbacks
 
 # Provider labels shown in the Chainlit chat settings dropdown. Order matters —
 # the first entry is the default. ``initial_index = 0`` → Anthropic (Claude Haiku)
@@ -30,7 +31,7 @@ from app.llm import build_llm_for_provider
 PROVIDER_CHOICES: list[tuple[str, str]] = [
     ("anthropic", "Anthropic — Claude Haiku 4.5 (défaut, ~3 s)"),
     ("openai",    "OpenAI — GPT-4.1 mini (~4 s)"),
-    ("gemma",     "Gemma 4 26B MoE Q4_K_M — self-hosted DGX Spark (~12 s)"),
+    ("gemma",     "Gemma 4 26B MoE — self-hosted DGX Spark (~12 s)"),
 ]
 
 logging.basicConfig(level=logging.INFO)
@@ -45,7 +46,7 @@ logger = logging.getLogger(__name__)
 async def set_starters() -> list[cl.Starter]:
     return [
         cl.Starter(
-            label="🥐 Ventes de la semaine",
+            label="🥐 Ventes de la semaine dernière",
             message="Combien de croissants j'ai vendu la semaine dernière ?",
         ),
         cl.Starter(
@@ -53,11 +54,11 @@ async def set_starters() -> list[cl.Starter]:
             message="Il me reste combien de beurre ? Faut que je commande ?",
         ),
         cl.Starter(
-            label="✉️ Commande Dupont",
+            label="✉️ Commande de Farine chez Dupont",
             message="Prépare-moi un mail pour commander 50kg de farine T65 chez Minoterie Dupont.",
         ),
         cl.Starter(
-            label="🥖 Production de demain",
+            label="🥖 Production prévue demain",
             message="Qu'est-ce que je dois pétrir demain matin ? Donne-moi une prévision.",
         ),
     ]
@@ -130,6 +131,11 @@ async def on_message(message: cl.Message) -> None:
         return
 
     config = default_config(thread_id=thread_id)
+    # Own the Langfuse callback so we can recover the trace_id post-stream and
+    # attach it to feedback actions (👍 / 👎). Empty list when Langfuse is off.
+    lf_callbacks = get_langfuse_callbacks()
+    if lf_callbacks:
+        config["callbacks"] = lf_callbacks
     # ``author`` maps to ``public/avatars/<slug>.png`` (see Chainlit docs).
     answer = cl.Message(content="", author="Madeleine")
 
@@ -155,6 +161,28 @@ async def on_message(message: cl.Message) -> None:
             elif stream_mode == "updates":
                 await _render_tool_updates(chunk)
 
+        # Wire 👍 / 👎 feedback actions if Langfuse captured a trace_id.
+        # Madeleine's click pushes a `user_feedback` score on that trace,
+        # closing the loop with the same observability stack used for evals.
+        trace_id = (
+            getattr(lf_callbacks[0], "last_trace_id", None) if lf_callbacks else None
+        )
+        if trace_id:
+            answer.actions = [
+                cl.Action(
+                    name="feedback_up",
+                    payload={"trace_id": trace_id, "value": 1},
+                    label="👍 Utile",
+                    tooltip="Cette réponse m'a aidée",
+                ),
+                cl.Action(
+                    name="feedback_down",
+                    payload={"trace_id": trace_id, "value": 0},
+                    label="👎 À revoir",
+                    tooltip="Cette réponse n'est pas bonne",
+                ),
+            ]
+
         await answer.send()
 
     except Exception as e:
@@ -167,6 +195,49 @@ async def on_message(message: cl.Message) -> None:
             ),
             author="system",
         ).send()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Feedback actions — wired straight to Langfuse scores (no Chainlit data layer)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@cl.action_callback("feedback_up")
+async def _on_feedback_up(action: cl.Action) -> None:
+    await _push_user_feedback(action, label="👍 Merci, noté !")
+
+
+@cl.action_callback("feedback_down")
+async def _on_feedback_down(action: cl.Action) -> None:
+    await _push_user_feedback(action, label="👎 Compris, je note la critique.")
+
+
+async def _push_user_feedback(action: cl.Action, label: str) -> None:
+    """Create a `user_feedback` score on the trace this message belongs to.
+
+    The score lands on the same trace as the LLM-as-judge eval scores, so
+    Madeleine's thumbs and the automated evaluation share a single dashboard.
+    """
+    trace_id = (action.payload or {}).get("trace_id")
+    value = float((action.payload or {}).get("value", 0))
+    if trace_id:
+        try:
+            from langfuse import get_client
+
+            client = get_client()
+            client.create_score(
+                name="user_feedback",
+                value=value,
+                data_type="BOOLEAN",
+                trace_id=trace_id,
+                comment="Madeleine clicked 👍" if value else "Madeleine clicked 👎",
+            )
+            client.flush()
+            logger.info("Pushed user_feedback=%s on trace %s", value, trace_id)
+        except Exception as e:
+            logger.warning("Could not push feedback to Langfuse: %s", e)
+    # Remove the buttons so they can't be clicked twice and acknowledge.
+    await action.remove()
+    await cl.Message(content=f"_{label}_", author="system").send()
 
 
 async def _render_tool_updates(update: dict) -> None:

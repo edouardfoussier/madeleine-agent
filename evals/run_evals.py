@@ -41,6 +41,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from app.agent import build_agent, default_config
 from app.config import get_settings
 from app.llm import get_llm
+from app.observability.langfuse_setup import get_langfuse_callbacks
 
 logging.basicConfig(level=logging.WARNING)
 
@@ -164,10 +165,21 @@ def _judge_tone(scenario: dict, answer: str) -> tuple[int, str]:
 
 
 def run_scenario(scenario: dict, thread_id: str, model_label: str) -> ScenarioResult:
-    """Run one scenario with the currently-configured LLM provider."""
+    """Run one scenario with the currently-configured LLM provider.
+
+    If Langfuse is enabled, we keep a handle on the CallbackHandler attached to
+    this run so we can read the trace_id afterwards and push the 3 evaluation
+    scores (trajectory / factuality / tone) directly onto the trace. They then
+    show up in the Langfuse UI per-trace and aggregated in dashboards.
+    """
     agent = build_agent()
     config = default_config(thread_id=thread_id)
-    # Tag the Langfuse trace so we can filter by eval run + model.
+
+    # Replace the default callbacks with a fresh handler we own, so we can
+    # retrieve the trace_id post-invoke. ``get_langfuse_callbacks`` already
+    # handles the no-op case (returns []) when Langfuse is disabled.
+    lf_callbacks = get_langfuse_callbacks()
+    config["callbacks"] = lf_callbacks
     config["metadata"] = {
         "langfuse_tags": ["eval", f"scenario:{scenario['id']}", f"model:{model_label}"],
         "langfuse_session_id": f"eval-{model_label}",
@@ -185,7 +197,7 @@ def run_scenario(scenario: dict, thread_id: str, model_label: str) -> ScenarioRe
 
     tone_score, tone_justification = _judge_tone(scenario, answer)
 
-    return ScenarioResult(
+    scenario_result = ScenarioResult(
         id=scenario["id"],
         model=model_label,
         question=scenario["question"],
@@ -197,6 +209,57 @@ def run_scenario(scenario: dict, thread_id: str, model_label: str) -> ScenarioRe
         tone_justification=tone_justification,
         latency_s=round(latency_s, 2),
     )
+
+    _push_scores_to_langfuse(lf_callbacks, scenario_result)
+    return scenario_result
+
+
+def _push_scores_to_langfuse(lf_callbacks: list, r: ScenarioResult) -> None:
+    """Send the 3 eval dimensions as Langfuse scores attached to this trace.
+
+    Visible per-trace in the Langfuse UI, aggregated across runs in the
+    dashboard, and exportable for cross-model A/B (Gemma vs Haiku vs GPT).
+    """
+    if not lf_callbacks:
+        return
+    handler = lf_callbacks[0]
+    trace_id = getattr(handler, "last_trace_id", None)
+    if not trace_id:
+        return
+    try:
+        from langfuse import get_client
+        client = get_client()
+        client.create_score(
+            name="trajectory_ok",
+            value=1.0 if r.trajectory_ok else 0.0,
+            data_type="BOOLEAN",
+            trace_id=trace_id,
+            comment=f"tools called: {r.tools_called}",
+        )
+        client.create_score(
+            name="factuality_ok",
+            value=1.0 if r.factuality_ok else 0.0,
+            data_type="BOOLEAN",
+            trace_id=trace_id,
+        )
+        client.create_score(
+            name="tone",
+            value=float(r.tone_score),
+            data_type="NUMERIC",
+            trace_id=trace_id,
+            comment=r.tone_justification,
+        )
+        client.create_score(
+            name="passed",
+            value=1.0 if r.passed else 0.0,
+            data_type="BOOLEAN",
+            trace_id=trace_id,
+            comment=f"model={r.model} latency={r.latency_s}s",
+        )
+        client.flush()
+    except Exception as e:
+        # Never let observability break the eval — log and move on.
+        logging.getLogger(__name__).warning("Could not push Langfuse scores: %s", e)
 
 
 def _override_provider(provider: str) -> None:
