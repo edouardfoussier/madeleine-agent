@@ -8,6 +8,9 @@ app_port: 7860
 pinned: true
 license: mit
 short_description: Conversational AI agent (text + voice) for a French bakery
+fullWidth: true
+startup_duration_timeout: 10m
+header: default
 tags:
   - agent
   - langchain
@@ -19,6 +22,12 @@ tags:
   - rag
   - french
   - bakery
+  - ai-sisters
+  - test-technique
+thumbnail: >-
+  https://raw.githubusercontent.com/edouardfoussier/madeleine-agent/main/docs/demo.gif
+models:
+  - google/gemma-3-27b-it
 ---
 
 # 🥐 Madeleine Agent — *The Augmented Baker*
