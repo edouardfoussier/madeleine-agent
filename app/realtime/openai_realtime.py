@@ -178,6 +178,11 @@ class RealtimeSession:
     _reader_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _tools_by_name: dict[str, BaseTool] = field(default_factory=dict, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
+    # Track how many bytes of audio are still pending commit. OpenAI rejects
+    # ``input_audio_buffer.commit`` with ``buffer too small`` when less than
+    # 100 ms (≈4800 bytes at 24 kHz PCM16 mono) sit unsent — which is exactly
+    # what happens when the user clicks the mic to stop before saying anything.
+    _pending_audio_bytes: int = field(default=0, init=False, repr=False)
 
     # ────────────────────────────────────────
     # Lifecycle
@@ -258,19 +263,32 @@ class RealtimeSession:
             return
         audio_b64 = base64.b64encode(pcm16_bytes).decode("ascii")
         await self._connection.input_audio_buffer.append(audio=audio_b64)
+        self._pending_audio_bytes += len(pcm16_bytes)
 
     async def commit_audio(self) -> None:
         """Manually commit the input buffer (only needed if VAD is disabled).
 
-        Left here because Chainlit's ``on_audio_end`` fires when the user
-        stops recording; with server VAD enabled this is a no-op, but if a
-        deployment flips to manual turn detection this is the correct hook.
+        Chainlit's ``on_audio_end`` fires when the user clicks the mic to stop.
+        With server VAD enabled the turn is already committed, so this is
+        normally a no-op. We skip outright if we haven't received at least
+        100 ms of audio — otherwise the server returns
+        ``input_audio_buffer_commit_empty / buffer too small``, which would
+        surface as a red error banner in the UI for a click with no speech.
         """
         if self._connection is None:
+            return
+        MIN_COMMIT_BYTES = SAMPLE_RATE_HZ * 2 * 0.1  # 100 ms at PCM16 mono 24 kHz
+        if self._pending_audio_bytes < MIN_COMMIT_BYTES:
+            logger.debug(
+                "Skipping commit_audio — only %d bytes pending (<%d)",
+                self._pending_audio_bytes, int(MIN_COMMIT_BYTES),
+            )
+            self._pending_audio_bytes = 0
             return
         with contextlib.suppress(Exception):
             await self._connection.input_audio_buffer.commit()
             await self._connection.response.create()
+        self._pending_audio_bytes = 0
 
     async def send_text(self, text: str) -> None:
         """Inject a text message (used for starter buttons and typed input).
@@ -402,6 +420,10 @@ class RealtimeSession:
             await self._safe_cb(self.callbacks.on_speech_started)
             return
         if etype == "input_audio_buffer.speech_stopped":
+            # Server VAD has already committed the turn — reset our counter so
+            # a follow-up ``commit_audio`` (from on_audio_end) doesn't try to
+            # re-commit an already-processed buffer.
+            self._pending_audio_bytes = 0
             await self._safe_cb(self.callbacks.on_speech_stopped)
             return
         if etype == "response.created":
