@@ -27,6 +27,13 @@ def _build(provider: Provider, settings: Settings) -> BaseChatModel:
     if provider == "gemma":
         if not settings.gemma_api_base:
             raise ValueError("GEMMA_API_BASE must be set for provider=gemma")
+        # Tested + reverted: passing ``extra_body={"think": False}`` saves the
+        # internal "thinking" pass on Gemma 4 26B MoE Q4_K_M, but on the
+        # llama.cpp build we have it ALSO suppresses the actual generation —
+        # the server returns an empty assistant message and LangChain raises
+        # ``ValueError: No generations found in stream``. Until the server
+        # build / sampler is fixed, leave thinking enabled (slower but
+        # produces output).
         return ChatOpenAI(
             model=settings.gemma_model,
             api_key=settings.gemma_api_key or "dummy",
@@ -34,11 +41,6 @@ def _build(provider: Provider, settings: Settings) -> BaseChatModel:
             temperature=0.3,
             timeout=60,
             max_retries=1,
-            # Gemma 4 ships an internal "thinking" pass enabled by default in
-            # llama.cpp / Ollama. It costs 5–10 s/turn for ~no benefit on the
-            # tool-calling we do here. Disable it via the OpenAI-compat
-            # extra_body. Ignored by Anthropic/OpenAI/non-Gemma servers.
-            extra_body={"think": False},
         )
     if provider == "anthropic":
         if not settings.anthropic_api_key:
