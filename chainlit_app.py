@@ -161,24 +161,33 @@ async def on_message(message: cl.Message) -> None:
             elif stream_mode == "updates":
                 await _render_tool_updates(chunk)
 
-        # Wire 👍 / 👎 feedback actions if Langfuse captured a trace_id.
-        # Madeleine's click pushes a `user_feedback` score on that trace,
-        # closing the loop with the same observability stack used for evals.
+        # Wire thumbs-up / thumbs-down feedback actions if Langfuse captured a
+        # trace_id. Madeleine's click pushes a `user_feedback` score on that
+        # trace, closing the loop with the same observability stack used for
+        # evals. We pre-assign deterministic action ids so each button knows
+        # its sibling's id and can mutually-remove on click (one vote per turn,
+        # matching Chainlit's native feedback widget behaviour).
         trace_id = (
             getattr(lf_callbacks[0], "last_trace_id", None) if lf_callbacks else None
         )
         if trace_id:
+            up_id = f"fb-up-{trace_id}"
+            down_id = f"fb-down-{trace_id}"
             answer.actions = [
                 cl.Action(
+                    id=up_id,
                     name="feedback_up",
-                    payload={"trace_id": trace_id, "value": 1},
-                    label="👍 Utile",
+                    payload={"trace_id": trace_id, "value": 1, "sibling_id": down_id},
+                    # label="Utile",
+                    icon="thumbs-up",
                     tooltip="Cette réponse m'a aidée",
                 ),
                 cl.Action(
+                    id=down_id,
                     name="feedback_down",
-                    payload={"trace_id": trace_id, "value": 0},
-                    label="👎 À revoir",
+                    payload={"trace_id": trace_id, "value": 0, "sibling_id": up_id},
+                    # label="Pas utile",
+                    icon="thumbs-down",
                     tooltip="Cette réponse n'est pas bonne",
                 ),
             ]
@@ -203,22 +212,26 @@ async def on_message(message: cl.Message) -> None:
 
 @cl.action_callback("feedback_up")
 async def _on_feedback_up(action: cl.Action) -> None:
-    await _push_user_feedback(action, label="👍 Merci, noté !")
+    await _push_user_feedback(action, ack="Merci, c'est noté !")
 
 
 @cl.action_callback("feedback_down")
 async def _on_feedback_down(action: cl.Action) -> None:
-    await _push_user_feedback(action, label="👎 Compris, je note la critique.")
+    await _push_user_feedback(action, ack="Compris, je note la critique.")
 
 
-async def _push_user_feedback(action: cl.Action, label: str) -> None:
-    """Create a `user_feedback` score on the trace this message belongs to.
+async def _push_user_feedback(action: cl.Action, ack: str) -> None:
+    """Create a `user_feedback` score on the trace this message belongs to,
+    then remove BOTH thumb buttons (vote is one-shot per agent reply).
 
     The score lands on the same trace as the LLM-as-judge eval scores, so
     Madeleine's thumbs and the automated evaluation share a single dashboard.
     """
-    trace_id = (action.payload or {}).get("trace_id")
-    value = float((action.payload or {}).get("value", 0))
+    payload = action.payload or {}
+    trace_id = payload.get("trace_id")
+    value = float(payload.get("value", 0))
+    sibling_id = payload.get("sibling_id")
+
     if trace_id:
         try:
             from langfuse import get_client
@@ -229,15 +242,33 @@ async def _push_user_feedback(action: cl.Action, label: str) -> None:
                 value=value,
                 data_type="BOOLEAN",
                 trace_id=trace_id,
-                comment="Madeleine clicked 👍" if value else "Madeleine clicked 👎",
+                comment="Madeleine clicked thumbs-up" if value else "Madeleine clicked thumbs-down",
             )
             client.flush()
             logger.info("Pushed user_feedback=%s on trace %s", value, trace_id)
         except Exception as e:
             logger.warning("Could not push feedback to Langfuse: %s", e)
-    # Remove the buttons so they can't be clicked twice and acknowledge.
+
+    # Remove the clicked button.
     await action.remove()
-    await cl.Message(content=f"_{label}_", author="system").send()
+    # Remove its sibling so only one vote per reply (matches the native
+    # Chainlit feedback widget behaviour). We rebuild a stub Action with the
+    # sibling's id + same forId — Action.remove() simply emits a remove_action
+    # event using those two fields, no DB lookup needed.
+    if sibling_id and action.forId:
+        sibling_stub = cl.Action(
+            id=sibling_id,
+            forId=action.forId,
+            name="_sibling",
+            payload={},
+            label="",
+        )
+        try:
+            await sibling_stub.remove()
+        except Exception:
+            pass
+
+    await cl.Message(content=f"_{ack}_", author="system").send()
 
 
 async def _render_tool_updates(update: dict) -> None:
