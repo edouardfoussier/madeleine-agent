@@ -82,25 +82,39 @@ class ScenarioResult:
         return self.trajectory_ok and self.factuality_ok and self.tone_score >= 3
 
 
-JUDGE_PROMPT = dedent(
+# Mustache-style template so we can sync it to Langfuse Prompt Management
+# via ``scripts/sync_langfuse.py`` and edit it in the UI without redeploy.
+JUDGE_PROMPT_TEMPLATE = dedent(
     """
     Tu es un juge sévère mais juste qui évalue la réponse d'un agent IA conversationnel
     assistant une boulangère française. Tu notes le ton et la pertinence sur 5.
 
-    Question posée : {question}
+    Question posée : {{question}}
 
     Réponse de l'agent :
-    {answer}
+    {{answer}}
 
     Critères de ton à vérifier :
-    {criteria}
+    {{criteria}}
 
-    Retourne UNIQUEMENT un JSON : {{"score": <1-5>, "justification": "<une phrase>"}}.
+    Retourne UNIQUEMENT un JSON : {"score": <1-5>, "justification": "<une phrase>"}.
     - 5 = exemplaire sur tous les critères.
     - 3 = acceptable, des manquements mineurs.
     - 1 = viole plusieurs critères.
     """
 ).strip()
+
+JUDGE_PROMPT_VARIABLES: list[str] = ["question", "answer", "criteria"]
+
+
+def _compile_judge(question: str, answer: str, criteria: str) -> str:
+    """Mustache-style compile — mirrors what Langfuse does server-side."""
+    return (
+        JUDGE_PROMPT_TEMPLATE
+        .replace("{{question}}", question)
+        .replace("{{answer}}", answer)
+        .replace("{{criteria}}", criteria)
+    )
 
 
 def _collect_trajectory(messages: list) -> tuple[list[str], str]:
@@ -164,7 +178,7 @@ def _judge_tone(scenario: dict, answer: str) -> tuple[int, str]:
     if not criteria:
         return 5, "no criteria"
     judge = get_llm()  # judge always uses the default provider for consistency
-    prompt = JUDGE_PROMPT.format(
+    prompt = _compile_judge(
         question=scenario["question"],
         answer=answer,
         criteria="\n".join(f"- {c}" for c in criteria),

@@ -232,7 +232,22 @@ export LANGFUSE_HOST=https://cloud.langfuse.com
 Chaque conversation devient alors une trace avec :
 - Les prompts/complétions du LLM (token counts, coûts)
 - Chaque tool call (input, output, durée)
-- Les scores d'évaluation associables via `dataset_run_id`
+- 4 scores d'éval automatique pushés par `run_evals.py` : `trajectory_ok`, `factuality_ok`, `tone`, `passed`, `latency_s`
+- Un score `user_feedback` pushé par les boutons 👍 / 👎 de Chainlit, sur la même trace — la boucle observabilité est donc bouclée entre éval automatique et retour utilisateur.
+
+### Prompts + golden set synchronisés dans Langfuse
+
+Un script `scripts/sync_langfuse.py` pousse idempotemment :
+- **Les templates** `madeleine-system` et `madeleine-judge` dans **Prompt Management** (mustache `{{var}}`, versionnés, labellisés `production`).
+- **Le dataset** `madeleine-scenarios` (11 items avec `input`, `expected_output` lisible, `metadata` complet) dans **Datasets**.
+
+```bash
+uv run python scripts/sync_langfuse.py             # tout
+uv run python scripts/sync_langfuse.py --prompts   # seulement les prompts
+uv run python scripts/sync_langfuse.py --dataset   # seulement le goldset
+```
+
+Le runtime reste sur les fichiers locaux (source de vérité versionnée en Git) ; le script sert à exposer la même chose dans l'UI Langfuse pour l'itération prompt, l'annotation humaine, et les LLM-as-a-judge automations observation-level introduites dans [Langfuse v4](https://langfuse.com/docs/v4).
 
 ---
 
