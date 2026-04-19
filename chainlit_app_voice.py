@@ -322,6 +322,42 @@ async def _handle_tool_finished(name: str, result: Any, ok: bool) -> None:
             if not ok:
                 fallback.is_error = True
 
+    # Charts: render the Plotly figure inline so Madeleine SEES her graph in
+    # voice mode too (not just hears "voici votre courbe"). Mirrors the text
+    # app's ``_maybe_render_chart`` behaviour.
+    if ok:
+        await _maybe_render_chart(result)
+
+
+async def _maybe_render_chart(content: Any) -> None:
+    """If a tool returned a Plotly payload, emit a ``cl.Plotly`` element."""
+    payload = content
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, json.JSONDecodeError):
+            try:
+                import ast as _ast
+                payload = _ast.literal_eval(payload)
+            except (ValueError, SyntaxError):
+                return
+    if not isinstance(payload, dict) or payload.get("type") != "chart":
+        return
+    figure_spec = payload.get("figure")
+    if not figure_spec:
+        return
+    try:
+        import plotly.graph_objects as go
+        fig = go.Figure(figure_spec)
+    except Exception:
+        logger.exception("Could not rebuild Plotly figure in voice mode")
+        return
+    await cl.Message(
+        content=payload.get("summary") or "",
+        author="Madeleine",
+        elements=[cl.Plotly(name="sales_chart", figure=fig, display="inline")],
+    ).send()
+
 
 async def _handle_error(message: str) -> None:
     await cl.ErrorMessage(content=f"❌ Erreur mode vocal : {message}").send()

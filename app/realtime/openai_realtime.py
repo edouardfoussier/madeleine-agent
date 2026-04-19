@@ -273,9 +273,18 @@ class RealtimeSession:
             await self._connection.response.create()
 
     async def send_text(self, text: str) -> None:
-        """Inject a text message (used for starter buttons and typed input)."""
+        """Inject a text message (used for starter buttons and typed input).
+
+        Cancels any in-flight response first — otherwise OpenAI returns
+        ``Conversation already has an active response in progress`` when the
+        user types while Madeleine is still speaking.
+        """
         if self._connection is None or not text.strip():
             return
+        # Best-effort cancel: if no response is active the server simply
+        # ignores the request, so we swallow any exception.
+        with contextlib.suppress(Exception):
+            await self._connection.response.cancel()
         await self._connection.conversation.item.create(
             item={
                 "type": "message",
@@ -312,6 +321,12 @@ class RealtimeSession:
             for fn in (convert_to_openai_function(t) for t in self.tools)
         ]
 
+        # Speech rate — 1.0 (default) feels slow for French boulangère fast
+        # talk. 1.15-1.25 is natural, 1.5 is the OpenAI cap. Configurable
+        # via .env (OPENAI_REALTIME_SPEED) for demo tuning.
+        s = self.settings or get_settings()
+        speed = max(0.5, min(1.5, getattr(s, "openai_realtime_speed", 1.2) or 1.2))
+
         session_cfg: dict[str, Any] = {
             "type": "realtime",
             "instructions": instructions,
@@ -325,7 +340,7 @@ class RealtimeSession:
                 "output": {
                     "format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ},
                     "voice": self.voice,
-                    "speed": 1.0,
+                    "speed": speed,
                 },
             },
             "tools": tool_specs,
@@ -333,7 +348,10 @@ class RealtimeSession:
         }
         assert self._connection is not None
         await self._connection.session.update(session=session_cfg)
-        logger.debug("Realtime session configured with %d tools", len(tool_specs))
+        logger.info(
+            "Realtime session configured with %d tools, voice=%s, speed=%.2f",
+            len(tool_specs), self.voice, speed,
+        )
 
     async def _event_loop(self) -> None:
         """Consume server events until the connection closes."""
