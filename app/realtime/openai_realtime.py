@@ -183,6 +183,11 @@ class RealtimeSession:
     # 100 ms (≈4800 bytes at 24 kHz PCM16 mono) sit unsent — which is exactly
     # what happens when the user clicks the mic to stop before saying anything.
     _pending_audio_bytes: int = field(default=0, init=False, repr=False)
+    # Flipped to True between ``response.created`` and ``response.done`` events
+    # so ``send_text`` only cancels when there's actually something to cancel.
+    # Without this, typing a follow-up while Madeleine is idle raises the
+    # benign "Cancellation failed: no active response found" server error.
+    _response_in_flight: bool = field(default=False, init=False, repr=False)
 
     # ────────────────────────────────────────
     # Lifecycle
@@ -293,14 +298,15 @@ class RealtimeSession:
 
         Cancels any in-flight response first — otherwise OpenAI returns
         ``Conversation already has an active response in progress`` when the
-        user types while Madeleine is still speaking.
+        user types while Madeleine is still speaking. We only call cancel if
+        we *know* a response is live (``_response_in_flight``), so idle typing
+        doesn't raise the benign "no active response found" server error.
         """
         if self._connection is None or not text.strip():
             return
-        # Best-effort cancel: if no response is active the server simply
-        # ignores the request, so we swallow any exception.
-        with contextlib.suppress(Exception):
-            await self._connection.response.cancel()
+        if self._response_in_flight:
+            with contextlib.suppress(Exception):
+                await self._connection.response.cancel()
         await self._connection.conversation.item.create(
             item={
                 "type": "message",
@@ -425,6 +431,7 @@ class RealtimeSession:
             await self._safe_cb(self.callbacks.on_speech_stopped)
             return
         if etype == "response.created":
+            self._response_in_flight = True
             await self._safe_cb(self.callbacks.on_response_started)
             return
 
@@ -432,6 +439,7 @@ class RealtimeSession:
         # ``response.done`` carries the whole output list, so we can pick out
         # any ``function_call`` items and execute them here.
         if etype == "response.done":
+            self._response_in_flight = False
             response = getattr(event, "response", None)
             output = getattr(response, "output", []) if response is not None else []
             handled_tool = False
@@ -446,6 +454,18 @@ class RealtimeSession:
         if etype == "error":
             err = getattr(event, "error", None)
             msg = str(getattr(err, "message", None) or err or "unknown realtime error")
+            # Benign races we'd rather not surface as red banners :
+            #   - "no active response found" : a cancel raced past a completion.
+            #   - "input_audio_buffer_commit_empty" : mic stop with no speech.
+            # They're harmless to the UX, so we log and swallow.
+            benign = (
+                "no active response" in msg.lower()
+                or "buffer too small" in msg.lower()
+                or "input_audio_buffer_commit_empty" in msg.lower()
+            )
+            if benign:
+                logger.debug("Swallowed benign realtime error: %s", msg)
+                return
             logger.warning("Realtime server error: %s", msg)
             await self._safe_cb(self.callbacks.on_error, msg)
             return
