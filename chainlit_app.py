@@ -1,13 +1,21 @@
-"""Chainlit entry point — conversational UI for Madeleine.
+"""Chainlit entry point — text + optional voice, single app.
 
-Run with:
+Run:
     uv run chainlit run chainlit_app.py -w
 
-Features:
-- Per-session agent with persistent in-memory checkpointer (thread_id = Chainlit session id)
-- Streaming: tokens stream to the UI as the LLM generates
-- Tool calls rendered as collapsible steps with name + pretty-printed JSON
-- Starter prompts that mirror the 3 mandatory test scenarios
+Two modes, one entry :
+
+- **Text** (default, always works) — Madeleine types, the LangGraph agent
+  replies token-by-token. Model is picked in the top-right chat settings
+  dropdown (Anthropic / OpenAI / Gemma).
+- **Voice** (opt-in, requires ``OPENAI_API_KEY``) — Madeleine clicks the mic
+  icon in the composer, speaks, and gets a streamed spoken reply. Wires
+  into OpenAI Realtime via ``app.realtime.openai_realtime``, reusing the
+  **exact same 9 tools** as text mode so behaviour stays aligned.
+
+If ``OPENAI_API_KEY`` is missing, clicking the mic shows a graceful error
+instead of crashing. The text flow is 100% unchanged, so anyone without
+an OpenAI key still gets a perfectly working assistant.
 """
 
 from __future__ import annotations
@@ -15,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from typing import Any
 
 import chainlit as cl
 from chainlit.input_widget import Select
@@ -24,10 +33,17 @@ from app.agent import build_agent, default_config
 from app.config import get_settings
 from app.llm import build_llm_for_provider
 from app.observability.langfuse_setup import get_langfuse_callbacks
+from app.realtime import (
+    RealtimeConnectionError,
+    RealtimeSession,
+    VoiceCallbacks,
+    is_available as voice_is_available,
+)
 
-# Provider labels shown in the Chainlit chat settings dropdown. Order matters —
-# the first entry is the default. ``initial_index = 0`` → Anthropic (Claude Haiku)
-# is used by default on a fresh session.
+# LLM provider labels shown in the Chainlit chat-settings dropdown. Order
+# matters — ``initial_index = 0`` → Anthropic (Claude Haiku) is used by
+# default on a fresh session. Voice mode always talks to OpenAI Realtime
+# regardless of what's picked here.
 PROVIDER_CHOICES: list[tuple[str, str]] = [
     ("anthropic", "Anthropic — Claude Haiku 4.5 (défaut, ~3 s)"),
     ("openai",    "OpenAI — GPT-4.1 mini (~4 s)"),
@@ -39,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Starters — prefilled suggestions mirroring the 3 mandatory test scenarios
+# Starters — homepage tiles mirroring the brief + two bonus scenarios
 # ─────────────────────────────────────────────────────────────────────────────
 
 @cl.set_starters
@@ -76,10 +92,10 @@ async def set_starters() -> list[cl.Starter]:
 async def on_chat_start() -> None:
     """Boot a fresh session.
 
-    Mounts the Chainlit chat settings panel (top-right gear) with a model
+    Mounts the Chainlit chat-settings panel (top-right gear) with a model
     selector so the user can switch LLM provider without restarting the app.
-    Ideal for the demo — Madeleine gets Haiku by default, the reviewer can
-    flip to Gemma local or GPT-4.1 mini in one click.
+    No greeting banner — the starters UI is the homepage. Voice is handled
+    lazily on mic click.
     """
     await cl.ChatSettings(
         [
@@ -106,6 +122,17 @@ async def on_settings_update(settings_update: dict) -> None:
     ).send()
 
 
+@cl.on_chat_end
+async def on_chat_end() -> None:
+    """Best-effort voice cleanup so a WebSocket doesn't outlive the page."""
+    session: RealtimeSession | None = cl.user_session.get("voice_session")
+    if session is not None:
+        try:
+            await session.close()
+        except Exception:
+            logger.exception("Failed to close voice session cleanly")
+
+
 def _provider_from_label(label: str) -> str:
     for provider, lbl in PROVIDER_CHOICES:
         if lbl == label:
@@ -114,7 +141,7 @@ def _provider_from_label(label: str) -> str:
 
 
 async def _init_session(provider: str) -> None:
-    """(Re)build the agent for the given provider and reset the thread."""
+    """(Re)build the text agent for the given provider and reset the thread."""
     model = build_llm_for_provider(provider)  # type: ignore[arg-type]
     agent = build_agent(model=model)
     thread_id = str(uuid.uuid4())
@@ -122,12 +149,39 @@ async def _init_session(provider: str) -> None:
     cl.user_session.set("agent", agent)
     cl.user_session.set("thread_id", thread_id)
     cl.user_session.set("provider", provider)
+    cl.user_session.set("voice_session", None)   # voice is opt-in per mic click
+    cl.user_session.set("assistant_msg", None)
+    cl.user_session.set("pending_user_msg", None)
+    cl.user_session.set("voice_pending_tools", {})
 
     logger.info("Session (re)started thread_id=%s llm=%s", thread_id, provider)
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Text path — typed input, or starter click
+# ─────────────────────────────────────────────────────────────────────────────
+
 @cl.on_message
 async def on_message(message: cl.Message) -> None:
+    """Route a typed message.
+
+    If a voice session is currently open (user clicked the mic), inject the
+    text into it so the reply comes back as speech. Otherwise run the plain
+    LangGraph text agent.
+    """
+    voice_session: RealtimeSession | None = cl.user_session.get("voice_session")
+    if voice_session is not None:
+        try:
+            cl.user_session.set("assistant_msg", None)
+            await voice_session.send_text(message.content)
+            return
+        except Exception:
+            logger.exception("Voice session failed on text injection — falling back to text agent")
+
+    await _run_text_agent(message.content)
+
+
+async def _run_text_agent(user_text: str) -> None:
     agent = cl.user_session.get("agent")
     thread_id = cl.user_session.get("thread_id")
     if agent is None or thread_id is None:
@@ -136,41 +190,31 @@ async def on_message(message: cl.Message) -> None:
 
     config = default_config(thread_id=thread_id)
     # Own the Langfuse callback so we can recover the trace_id post-stream and
-    # attach it to feedback actions (👍 / 👎). Empty list when Langfuse is off.
+    # attach it to feedback actions. Empty list when Langfuse is off.
     lf_callbacks = get_langfuse_callbacks()
     if lf_callbacks:
         config["callbacks"] = lf_callbacks
-    # ``author`` maps to ``public/avatars/<slug>.png`` (see Chainlit docs).
     answer = cl.Message(content="", author="Madeleine")
 
     try:
-        # Stream messages from the LangGraph agent.
-        # - ``messages`` stream mode → token-by-token streaming for AI messages
-        # - ``updates`` stream mode → structured updates we turn into Chainlit steps
         async for stream_mode, chunk in agent.astream(
-            {"messages": [HumanMessage(content=message.content)]},
+            {"messages": [HumanMessage(content=user_text)]},
             config=config,
             stream_mode=["messages", "updates"],
         ):
             if stream_mode == "messages":
-                msg_chunk, _metadata = chunk
+                msg_chunk, _meta = chunk
                 if isinstance(msg_chunk, AIMessageChunk) and msg_chunk.content:
                     if isinstance(msg_chunk.content, str):
                         await answer.stream_token(msg_chunk.content)
                     else:
-                        # Anthropic returns a list of content blocks; stream text parts only.
                         for part in msg_chunk.content:
                             if isinstance(part, dict) and part.get("type") == "text":
                                 await answer.stream_token(part.get("text", ""))
             elif stream_mode == "updates":
                 await _render_tool_updates(chunk)
 
-        # Wire thumbs-up / thumbs-down feedback actions if Langfuse captured a
-        # trace_id. Madeleine's click pushes a `user_feedback` score on that
-        # trace, closing the loop with the same observability stack used for
-        # evals. We pre-assign deterministic action ids so each button knows
-        # its sibling's id and can mutually-remove on click (one vote per turn,
-        # matching Chainlit's native feedback widget behaviour).
+        # Feedback actions (👍 / 👎) wired to Langfuse scores.
         trace_id = (
             getattr(lf_callbacks[0], "last_trace_id", None) if lf_callbacks else None
         )
@@ -179,18 +223,14 @@ async def on_message(message: cl.Message) -> None:
             down_id = f"fb-down-{trace_id}"
             answer.actions = [
                 cl.Action(
-                    id=up_id,
-                    name="feedback_up",
+                    id=up_id, name="feedback_up",
                     payload={"trace_id": trace_id, "value": 1, "sibling_id": down_id},
-                    # label="Utile",
                     icon="thumbs-up",
                     tooltip="Cette réponse m'a aidée",
                 ),
                 cl.Action(
-                    id=down_id,
-                    name="feedback_down",
+                    id=down_id, name="feedback_down",
                     payload={"trace_id": trace_id, "value": 0, "sibling_id": up_id},
-                    # label="Pas utile",
                     icon="thumbs-down",
                     tooltip="Cette réponse n'est pas bonne",
                 ),
@@ -211,7 +251,199 @@ async def on_message(message: cl.Message) -> None:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Feedback actions — wired straight to Langfuse scores (no Chainlit data layer)
+# Voice path — Chainlit audio hooks (opt-in, needs OPENAI_API_KEY)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@cl.on_audio_start
+async def on_audio_start() -> bool:
+    """Gate the mic: only open a Realtime session if we have an OpenAI key."""
+    if not voice_is_available():
+        await cl.ErrorMessage(
+            content=(
+                "Mode vocal indisponible : configure `OPENAI_API_KEY` dans `.env` "
+                "et relance l'app pour parler en voix. Le mode texte continue de "
+                "fonctionner normalement."
+            )
+        ).send()
+        return False
+
+    existing: RealtimeSession | None = cl.user_session.get("voice_session")
+    if existing is not None:
+        return True  # mic resumed on an already-open session
+
+    callbacks = VoiceCallbacks(
+        on_audio_delta=_handle_audio_delta,
+        on_assistant_transcript_delta=_handle_transcript_delta,
+        on_assistant_transcript_done=_handle_transcript_done,
+        on_user_transcript_done=_handle_user_transcript,
+        on_speech_started=_handle_user_speech_started,
+        on_speech_stopped=_handle_user_speech_stopped,
+        on_response_started=_handle_response_started,
+        on_response_completed=_handle_response_completed,
+        on_tool_started=_handle_tool_started,
+        on_tool_finished=_handle_tool_finished,
+        on_error=_handle_voice_error,
+    )
+    session = RealtimeSession(callbacks=callbacks)
+    try:
+        await session.start()
+    except RealtimeConnectionError as exc:
+        logger.error("Failed to start voice session: %s", exc)
+        await cl.ErrorMessage(
+            content=f"Impossible d'ouvrir la ligne vocale : {exc}"
+        ).send()
+        return False
+
+    cl.user_session.set("voice_session", session)
+    cl.user_session.set("assistant_msg", None)
+    logger.info("Voice session open")
+    return True
+
+
+@cl.on_audio_chunk
+async def on_audio_chunk(chunk: cl.InputAudioChunk) -> None:
+    """Pipe one raw PCM16 24 kHz chunk from the browser into Realtime."""
+    session: RealtimeSession | None = cl.user_session.get("voice_session")
+    if session is None:
+        return
+    try:
+        await session.send_audio_chunk(chunk.data)
+    except Exception:
+        logger.exception("Dropping audio chunk — will try next one")
+
+
+@cl.on_audio_end
+async def on_audio_end() -> None:
+    """Mic released. Under server-VAD this is a no-op (see commit_audio doc)."""
+    session: RealtimeSession | None = cl.user_session.get("voice_session")
+    if session is None:
+        return
+    try:
+        await session.commit_audio()
+    except Exception:
+        logger.exception("commit_audio failed (harmless under server_vad)")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Voice callbacks — bridge RealtimeSession events to Chainlit UI
+# ─────────────────────────────────────────────────────────────────────────────
+
+async def _handle_audio_delta(pcm_bytes: bytes, item_id: str) -> None:
+    """Forward one model audio delta to the browser's PCM player."""
+    await cl.context.emitter.send_audio_chunk(
+        {"track": item_id or "madeleine", "mimeType": "pcm16", "data": pcm_bytes}
+    )
+
+
+async def _ensure_assistant_msg() -> cl.Message:
+    msg: cl.Message | None = cl.user_session.get("assistant_msg")
+    if msg is None:
+        msg = cl.Message(content="", author="Madeleine")
+        cl.user_session.set("assistant_msg", msg)
+    return msg
+
+
+async def _handle_transcript_delta(delta: str) -> None:
+    if not delta:
+        return
+    msg = await _ensure_assistant_msg()
+    await msg.stream_token(delta)
+
+
+async def _handle_transcript_done(full: str) -> None:
+    msg: cl.Message | None = cl.user_session.get("assistant_msg")
+    if msg is None:
+        if full:
+            await cl.Message(content=full, author="Madeleine").send()
+        return
+    await msg.send()
+    cl.user_session.set("assistant_msg", None)
+
+
+async def _handle_user_transcript(transcript: str) -> None:
+    """Fill the placeholder user bubble with what Whisper heard."""
+    transcript = (transcript or "").strip()
+    placeholder: cl.Message | None = cl.user_session.get("pending_user_msg")
+    cl.user_session.set("pending_user_msg", None)
+    if placeholder is not None:
+        placeholder.content = transcript or "_(inaudible)_"
+        await placeholder.update()
+        return
+    # No placeholder → send a fresh bubble so we never lose the transcript.
+    if transcript:
+        await cl.Message(
+            content=transcript, author="Madeleine (voix)", type="user_message"
+        ).send()
+
+
+async def _handle_user_speech_started() -> None:
+    """Barge-in : stop playback on the client so the two voices don't overlap."""
+    try:
+        await cl.context.emitter.send_audio_interrupt()
+    except Exception:
+        logger.debug("send_audio_interrupt failed (probably fine)")
+
+
+async def _handle_user_speech_stopped() -> None:
+    """Render the placeholder user bubble as soon as the user stops talking.
+
+    Whisper can take ~500 ms to transcribe while the model starts streaming
+    its reply transcript immediately. Without this placeholder the UI would
+    render « Madeleine » replying BEFORE the user bubble, which reads wrong.
+    The bubble is filled in ``_handle_user_transcript`` when Whisper is done.
+    """
+    msg = cl.Message(content="🎙️ …", author="Madeleine (voix)", type="user_message")
+    await msg.send()
+    cl.user_session.set("pending_user_msg", msg)
+
+
+async def _handle_response_started() -> None:
+    cl.user_session.set("assistant_msg", None)
+
+
+async def _handle_response_completed() -> None:
+    msg: cl.Message | None = cl.user_session.get("assistant_msg")
+    if msg is not None and msg.content:
+        await msg.send()
+        cl.user_session.set("assistant_msg", None)
+
+
+async def _handle_tool_started(name: str, args: dict[str, Any]) -> None:
+    """Surface voice-mode tool calls as Chainlit steps — same UX as text."""
+    step = cl.Step(name=name, type="tool")
+    step.input = _format_tool_output(args)
+    await step.send()
+    pending: dict[str, cl.Step] = cl.user_session.get("voice_pending_tools") or {}
+    pending[name] = step
+    cl.user_session.set("voice_pending_tools", pending)
+
+
+async def _handle_tool_finished(name: str, result: Any, ok: bool) -> None:
+    pending: dict[str, cl.Step] = cl.user_session.get("voice_pending_tools") or {}
+    step = pending.pop(name, None)
+    cl.user_session.set("voice_pending_tools", pending)
+    formatted = _format_tool_output(result)
+    if step is not None:
+        step.output = formatted
+        if not ok:
+            step.is_error = True
+        await step.update()
+    else:
+        async with cl.Step(name=name, type="tool") as fallback:
+            fallback.output = formatted
+            if not ok:
+                fallback.is_error = True
+    # Share the chart-rendering path with text mode.
+    if ok:
+        await _maybe_render_chart(result)
+
+
+async def _handle_voice_error(message: str) -> None:
+    await cl.ErrorMessage(content=f"❌ Erreur mode vocal : {message}").send()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Feedback actions — wired straight to Langfuse scores (no data layer)
 # ─────────────────────────────────────────────────────────────────────────────
 
 @cl.action_callback("feedback_up")
@@ -225,11 +457,8 @@ async def _on_feedback_down(action: cl.Action) -> None:
 
 
 async def _push_user_feedback(action: cl.Action, ack: str) -> None:
-    """Create a `user_feedback` score on the trace this message belongs to,
+    """Create a ``user_feedback`` score on the trace this message belongs to,
     then remove BOTH thumb buttons (vote is one-shot per agent reply).
-
-    The score lands on the same trace as the LLM-as-judge eval scores, so
-    Madeleine's thumbs and the automated evaluation share a single dashboard.
     """
     payload = action.payload or {}
     trace_id = payload.get("trace_id")
@@ -239,7 +468,6 @@ async def _push_user_feedback(action: cl.Action, ack: str) -> None:
     if trace_id:
         try:
             from langfuse import get_client
-
             client = get_client()
             client.create_score(
                 name="user_feedback",
@@ -253,36 +481,24 @@ async def _push_user_feedback(action: cl.Action, ack: str) -> None:
         except Exception as e:
             logger.warning("Could not push feedback to Langfuse: %s", e)
 
-    # Remove the clicked button.
     await action.remove()
-    # Remove its sibling so only one vote per reply (matches the native
-    # Chainlit feedback widget behaviour). We rebuild a stub Action with the
-    # sibling's id + same forId — Action.remove() simply emits a remove_action
-    # event using those two fields, no DB lookup needed.
     if sibling_id and action.forId:
         sibling_stub = cl.Action(
-            id=sibling_id,
-            forId=action.forId,
-            name="_sibling",
-            payload={},
-            label="",
+            id=sibling_id, forId=action.forId, name="_sibling", payload={}, label="",
         )
         try:
             await sibling_stub.remove()
         except Exception:
             pass
-
     await cl.Message(content=f"_{ack}_", author="system").send()
 
 
-async def _render_tool_updates(update: dict) -> None:
-    """Turn LangGraph node updates into Chainlit Step cards for tool calls.
+# ─────────────────────────────────────────────────────────────────────────────
+# Tool-call rendering — text agent (voice mode uses _handle_tool_*)
+# ─────────────────────────────────────────────────────────────────────────────
 
-    LangGraph emits updates keyed by node name. The tools node emits messages
-    containing ``ToolMessage`` objects with ``.name`` and ``.content``. We
-    pretty-print the output as a fenced JSON block when possible so the
-    expander in the Chainlit UI is readable, not a wall of one-line dict.
-    """
+async def _render_tool_updates(update: dict) -> None:
+    """Turn LangGraph node updates into Chainlit Step cards for tool calls."""
     for node_name, node_update in update.items():
         if node_name != "tools":
             continue
@@ -290,32 +506,16 @@ async def _render_tool_updates(update: dict) -> None:
             name = getattr(tm, "name", "tool")
             content = getattr(tm, "content", "")
             status = getattr(tm, "status", None)
-            # Keep the step name ASCII-only. Chainlit's avatar endpoint uses
-            # ``^[a-zA-Z0-9_ .-]+$`` to build the image URL from the step
-            # author — emojis trigger HTTP 400 and leave an empty grey circle.
-            # Chainlit automatically prepends "Utilisé " via i18n in the UI.
             label = name
             if status and status != "success":
                 label = f"{name} (status {status})"
             async with cl.Step(name=label, type="tool") as step:
                 step.output = _format_tool_output(content)
-
-            # If the tool output contains a Plotly spec (render_sales_chart →
-            # ``{"type": "chart", "figure": {...}, "title": "..."}``), surface
-            # the chart inline as a dedicated cl.Plotly element below the step.
             await _maybe_render_chart(content)
 
 
 async def _maybe_render_chart(content: object) -> None:
-    """If the tool output is a chart payload, render it as cl.Plotly inline.
-
-    Tool-returned payload shape (produced by ``render_sales_chart``) ::
-
-        {"type": "chart", "figure": {...plotly spec...}, "title": "...", ...}
-
-    LangChain stringifies tool outputs, so ``content`` may arrive as a dict
-    already OR as its ``str(repr())``. We parse either form.
-    """
+    """If the tool output is a chart payload, render it as cl.Plotly inline."""
     payload = content
     if isinstance(payload, str):
         try:
@@ -332,14 +532,12 @@ async def _maybe_render_chart(content: object) -> None:
     figure_spec = payload.get("figure")
     if not figure_spec:
         return
-
     try:
         import plotly.graph_objects as go
         fig = go.Figure(figure_spec)
     except Exception:
         logger.exception("Could not rebuild Plotly figure from tool output")
         return
-
     await cl.Message(
         content=payload.get("summary") or "",
         author="Madeleine",
@@ -348,25 +546,18 @@ async def _maybe_render_chart(content: object) -> None:
 
 
 def _format_tool_output(content: object) -> str:
-    """Render tool output as a readable Markdown code block.
-
-    Tool functions return dicts/lists that LangChain stringifies with ``str()``
-    (Python repr-like). We try to parse that back into JSON-like structure so
-    Chainlit's markdown viewer shows a proper indented block.
-    """
+    """Render tool output (dict/list/string) as a readable JSON code block."""
     if isinstance(content, (dict, list)):
         return _to_json_block(content)
     if isinstance(content, str):
         stripped = content.strip()
         try:
-            parsed = json.loads(stripped)
-            return _to_json_block(parsed)
+            return _to_json_block(json.loads(stripped))
         except (ValueError, json.JSONDecodeError):
             pass
         try:
             import ast
-            parsed = ast.literal_eval(stripped)
-            return _to_json_block(parsed)
+            return _to_json_block(ast.literal_eval(stripped))
         except (ValueError, SyntaxError):
             pass
         return _truncate(stripped, 4000)
