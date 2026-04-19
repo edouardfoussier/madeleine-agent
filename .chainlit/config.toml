@@ -18,9 +18,11 @@ name = "Assistant Madeleine"
 description = "🥐 Assistant IA pour Madeleine Croûton, boulangère à Saint-Germain-des-Croissants"
 default_collapse_content = true
 cot = "tool_call"
-# Force French locale for every visitor (overrides the browser language).
-# Available translations live in .chainlit/translations/*.json
-language = "fr-FR"
+# Auto-detect from the browser. Custom translations live in
+# .chainlit/translations/*.json — we ship fr-FR (full override) and en-US
+# (three key UI strings). If the visitor's browser language isn't covered,
+# Chainlit falls back to the stock en-US bundled with the package.
+# language = "fr-FR"
 # Custom stylesheet — warm boulangerie palette (see public/style.css).
 custom_css = "/public/style.css"
 # Logos & favicon auto-discovered by Chainlit from public/logo_{light,dark}.png

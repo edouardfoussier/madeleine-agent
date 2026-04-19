@@ -50,6 +50,16 @@ PROVIDER_CHOICES: list[tuple[str, str]] = [
     ("gemma",     "Gemma 4 26B MoE — self-hosted DGX Spark (~12 s)"),
 ]
 
+# OpenAI Realtime voices. Selection restricted to the four that sound most
+# like a 55-ish female baker. Default ``marin`` is the GA-quality warm voice
+# OpenAI recommends; the 3 others give Madeleine a different vibe for demos.
+VOICE_CHOICES: list[tuple[str, str]] = [
+    ("marin",   "Marin — chaleureuse, naturelle (défaut)"),
+    ("sage",    "Sage — posée, mûre"),
+    ("shimmer", "Shimmer — claire, dynamique"),
+    ("coral",   "Coral — jeune, enjouée"),
+]
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -101,25 +111,57 @@ async def on_chat_start() -> None:
         [
             Select(
                 id="model",
-                label="Modèle IA",
+                label="Modèle IA (texte)",
                 values=[label for _, label in PROVIDER_CHOICES],
+                initial_index=0,
+            ),
+            Select(
+                id="voice",
+                label="Voix (mode vocal)",
+                values=[label for _, label in VOICE_CHOICES],
                 initial_index=0,
             ),
         ]
     ).send()
-    await _init_session(provider=PROVIDER_CHOICES[0][0])
+    await _init_session(
+        provider=PROVIDER_CHOICES[0][0], voice=VOICE_CHOICES[0][0]
+    )
 
 
 @cl.on_settings_update
 async def on_settings_update(settings_update: dict) -> None:
-    """Swap the LLM (and reset the conversation) when the user picks a new model."""
-    label = settings_update.get("model") or PROVIDER_CHOICES[0][1]
-    provider = _provider_from_label(label)
-    await _init_session(provider=provider)
-    await cl.Message(
-        content=f"_Modèle changé : **{label}**. Nouvelle conversation démarrée._",
-        author="system",
-    ).send()
+    """Apply the new model / voice chosen from the chat settings panel.
+
+    Switching the **text model** resets the conversation (new thread_id).
+    Switching the **voice** only takes effect the next time the user opens
+    a voice session (click the mic) — Realtime doesn't hot-swap voice
+    mid-session.
+    """
+    model_label = settings_update.get("model") or PROVIDER_CHOICES[0][1]
+    voice_label = settings_update.get("voice") or VOICE_CHOICES[0][1]
+    provider = _provider_from_label(model_label)
+    voice = _voice_from_label(voice_label)
+
+    previous_provider = cl.user_session.get("provider")
+    previous_voice = cl.user_session.get("voice") or VOICE_CHOICES[0][0]
+
+    if provider != previous_provider:
+        await _init_session(provider=provider, voice=voice)
+        await cl.Message(
+            content=f"_Modèle changé : **{model_label}**. Nouvelle conversation démarrée._",
+            author="system",
+        ).send()
+        return
+
+    if voice != previous_voice:
+        cl.user_session.set("voice", voice)
+        await cl.Message(
+            content=(
+                f"_Voix changée : **{voice_label}**. "
+                "Re-clique le micro pour l'appliquer à la prochaine session vocale._"
+            ),
+            author="system",
+        ).send()
 
 
 @cl.on_chat_end
@@ -140,7 +182,14 @@ def _provider_from_label(label: str) -> str:
     return PROVIDER_CHOICES[0][0]
 
 
-async def _init_session(provider: str) -> None:
+def _voice_from_label(label: str) -> str:
+    for voice, lbl in VOICE_CHOICES:
+        if lbl == label:
+            return voice
+    return VOICE_CHOICES[0][0]
+
+
+async def _init_session(provider: str, voice: str = "marin") -> None:
     """(Re)build the text agent for the given provider and reset the thread."""
     model = build_llm_for_provider(provider)  # type: ignore[arg-type]
     agent = build_agent(model=model)
@@ -149,12 +198,15 @@ async def _init_session(provider: str) -> None:
     cl.user_session.set("agent", agent)
     cl.user_session.set("thread_id", thread_id)
     cl.user_session.set("provider", provider)
+    cl.user_session.set("voice", voice)
     cl.user_session.set("voice_session", None)   # voice is opt-in per mic click
     cl.user_session.set("assistant_msg", None)
     cl.user_session.set("pending_user_msg", None)
     cl.user_session.set("voice_pending_tools", {})
 
-    logger.info("Session (re)started thread_id=%s llm=%s", thread_id, provider)
+    logger.info(
+        "Session (re)started thread_id=%s llm=%s voice=%s", thread_id, provider, voice
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -284,7 +336,8 @@ async def on_audio_start() -> bool:
         on_tool_finished=_handle_tool_finished,
         on_error=_handle_voice_error,
     )
-    session = RealtimeSession(callbacks=callbacks)
+    chosen_voice = cl.user_session.get("voice") or VOICE_CHOICES[0][0]
+    session = RealtimeSession(callbacks=callbacks, voice=chosen_voice)
     try:
         await session.start()
     except RealtimeConnectionError as exc:
@@ -392,7 +445,10 @@ async def _handle_user_speech_stopped() -> None:
     render « Madeleine » replying BEFORE the user bubble, which reads wrong.
     The bubble is filled in ``_handle_user_transcript`` when Whisper is done.
     """
-    msg = cl.Message(content="🎙️ …", author="Madeleine (voix)", type="user_message")
+    # Minimal "typing indicator" placeholder — filled in with the Whisper
+    # transcript by ``_handle_user_transcript``. No emoji so it blends with
+    # the rest of the UI (avatar + author label already signal voice input).
+    msg = cl.Message(content="…", author="Madeleine (voix)", type="user_message")
     await msg.send()
     cl.user_session.set("pending_user_msg", msg)
 

@@ -16,6 +16,7 @@ wheels/
 # does NOT work once a parent directory itself is gitignored.
 .chainlit/translations/*.json
 !.chainlit/translations/fr-FR.json
+!.chainlit/translations/en-US.json
 .files/
 
 # Internal notes kept on disk for debrief / interviews but NOT pushed
