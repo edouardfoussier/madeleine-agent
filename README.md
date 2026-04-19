@@ -3,7 +3,7 @@
 > Agent IA conversationnel pour **Madeleine Croûton**, boulangère-pâtissière à *Saint-Germain-des-Croissants*.
 > Test technique **AI Sisters — Ingénieur IA Senior (FR)**.
 
-Ce repo contient un agent LangChain / LangGraph connecté à **4 bases Notion**, à **OpenWeatherMap** et à un **SMTP**, avec une interface **Chainlit** mobile-friendly **en texte + voix**. Le LLM est configurable via un sélecteur en chat settings — **Claude Haiku 4.5** par défaut, **GPT-4.1 mini**, ou **Gemma 4 26B MoE (Q4_K_M) self-hosted** (Nvidia DGX Spark, llama.cpp OpenAI-compatible). Le mode vocal repose sur l'API **OpenAI Realtime `gpt-realtime`**.
+Ce repo contient un agent LangChain / LangGraph connecté à **4 tables sur Notion**, à **OpenWeatherMap** et à un **SMTP**, avec une interface **Chainlit** mobile-friendly **en texte + voix**. Le LLM est configurable via un sélecteur en chat settings — **Claude Haiku 4.5** par défaut, **GPT-4.1 mini**, ou **Gemma 4 26B MoE (Q4_K_M) self-hosted**. Le mode vocal repose sur l'API **OpenAI Realtime `gpt-realtime`**.
 
 > *« Moi, les ordinateurs, j'y comprends rien. Mais si votre machin peut me dire combien de baguettes pétrir demain matin à 4h sans que je me retrouve avec 200 pains rassis ou 3 baguettes pour tout le village… là, je suis preneuse. »*
 > — Madeleine
@@ -68,7 +68,7 @@ Un dataset de 11 scénarios (`evals/dataset.yaml`) permet de rejouer tout ça en
 | Packaging | **uv** + `pyproject.toml` (PEP 621) | Poetry, pip-tools |
 | Tests | **pytest** (26 tests offline) + LLM-as-judge maison | DeepEval, promptfoo |
 
-Chaque choix est justifié dans [docs/architecture.md](docs/architecture.md) (section *Choix de design clés*).
+Le *pourquoi* de chaque choix est détaillé dans les sections qui suivent.
 
 ### Pourquoi LangChain v1 `create_agent` et pas `langgraph.prebuilt.create_react_agent` ?
 Parce que la prebuilt a été **dépréciée en LangGraph v1.0**. Le nouveau point d'entrée officiel est `langchain.agents.create_agent` — même boucle ReAct avec une API légèrement plus ergonomique (`system_prompt=` directement au lieu d'un `SystemMessage`).
@@ -77,9 +77,6 @@ Parce que la prebuilt a été **dépréciée en LangGraph v1.0**. Le nouveau poi
 Parce que la qualité de la sélection d'outils par le LLM est **fortement corrélée à la spécificité des docstrings**. Un tool `get_stock_ingredients(only_below_threshold)` est sans ambiguïté ; un tool `query_notion(database, filter, sort)` laisse le LLM se débrouiller avec du Notion-filter-DSL — source classique d'hallucinations. Bonus : traces Langfuse directement lisibles par un humain.
 
 Le brief demande *« au moins 3 outils : lecture Notion, envoi d'email, + 1 de votre choix »*. La lecture Notion est éclatée en 3 sous-tools (stock / catalogue / ventes) = **1 tool par base de données**. Les tools supplémentaires (`forecast_production`, les 2 charts, `calculate`, `get_notion_page_url`) sont décrits plus bas — **9 tools au total**.
-
-### Pourquoi Gemma en optionnel ?
-Parce que l'auteur a mis **Gemma 4 26B MoE (Q4_K_M)** sur son serveur maison (Nvidia DGX Spark, llama.cpp endpoint OpenAI-compatible) — c'est un vrai talking point (**souveraineté, coût marginal nul, latence locale**). Par défaut l'app utilise **Claude Haiku 4.5** pour la démo (réponse instantanée, 100 % fiable) ; **le jury peut basculer vers Gemma ou GPT-4.1 mini en un clic** via les chat settings sans relancer l'app. Fallback automatique sur Haiku si Gemma est injoignable.
 
 ---
 
@@ -112,7 +109,34 @@ flowchart LR
     Agent -.->|trace + scores| LF[(Langfuse)]
 ```
 
-Diagrammes et flux détaillés : [docs/architecture.md](docs/architecture.md).
+### Boucle ReAct — anatomie d'un tour
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as Madeleine
+    participant A as Agent
+    participant L as LLM
+    participant T as Tool
+    participant N as Notion
+
+    M->>A: "Il me reste combien de beurre ?"
+    A->>L: system prompt + historique + message
+    L-->>A: tool_call get_stock_ingredients
+    A->>T: get_stock_ingredients
+    T->>N: databases.query stock
+    N-->>T: 8kg, seuil 5kg, fournisseur Laiterie du Midi
+    T-->>A: résumé compact
+    A->>L: + tool result, continue
+    L-->>A: message final chaleureux + proposition
+    A-->>M: "Il vous reste 8 kg de beurre. Je prépare un mail ?"
+```
+
+### Flux de données
+
+**Lecture** (99 % des requêtes) : Chainlit `on_message` → `agent.astream(["messages", "updates"])`. Les tokens de la réponse streament en live, et chaque passage dans le nœud `tools` devient un `cl.Step` dans l'UI. Les appels Notion passent par `tenacity` (retry exponentiel + jitter).
+
+**Écriture** (commande fournisseur) : protocole **2 tours** — (1) l'agent rédige le corps exact du mail et le présente ; (2) sur confirmation explicite, il appelle `envoyer_commande_fournisseur(email_body=<verbatim>)` qui envoie via SMTP (HTML + texte) + crée la page dans `📋 Commandes Fournisseurs`. Le `email_body` assure que le texte validé = le texte envoyé, au mot près.
 
 ---
 
@@ -135,7 +159,7 @@ Diagrammes et flux détaillés : [docs/architecture.md](docs/architecture.md).
 |---|---|---|
 | `forecast_production(target_date, weeks_back, top_n)` | Prévoit la production en croisant **météo × historique même jour × stock disponible**. Fallback "any matching weekday" pour gérer les datasets datés. | 📦 + 📊 + OpenWeatherMap |
 
-### 📈 Visualisation inline (inspirée de [nao](https://github.com/getnao/nao))
+### 📈 Visualisation inline
 | Tool | Rôle |
 |---|---|
 | `render_sales_chart(products?, since_days, reference_date)` | Mono-produit → courbe quotidienne. Multi-produits (`['croissant', 'baguette']`) → courbes superposées avec légende. Sans produit → bar chart top-5. Rendu via `cl.Plotly` avec la palette boulangerie. |
@@ -298,7 +322,6 @@ Le runtime reste sur les fichiers locaux (source de vérité versionnée en Git)
 |---|---|
 | ✍️ **`log_daily_sales`** — Saisie des ventes du jour | Madeleine tape ses ventes à la main dans Notion. Une conversation rapide (« j'ai vendu 120 baguettes et 40 croissants ») pourrait écrire en batch. |
 | 📉 **`consume_ingredients`** — Déduction auto du stock | À la fin d'une fournée, l'agent soustrait les ingrédients utilisés (via recettes) du stock courant. Base pour un vrai suivi "live". |
-| 📬 **`group_supplier_orders`** — Commandes groupées | Plusieurs ingrédients sous seuil partagent souvent le même fournisseur → un seul mail plutôt que N. Économise la relation fournisseur + les frais de livraison. |
 | 🚚 **`record_delivery`** — Réception de livraison | Ajoute les quantités reçues au stock + passe la commande à `Livrée` en une instruction vocale/chat. |
 | 🔴 **`sync_catalog_availability`** — Stock → catalogue | Si un ingrédient critique est en rupture, passer à `false` le `disponible` des produits qui en dépendent. Évite la vente fantôme. |
 
@@ -308,8 +331,6 @@ Le runtime reste sur les fichiers locaux (source de vérité versionnée en Git)
 | ♻️ **`suggest_anti_gaspi`** | Fin de journée : compare stock/ventes et propose promo / don / recettes de reuse. Angle RSE. |
 | 📈 **`analyze_sales_trend`** | Détection d'anomalies (Z-score) avec explication en langage naturel. |
 | 🧠 **Table `assistant_rules` + `add_rule`** | Madeleine corrige le comportement à la volée (« ne me propose jamais la Minoterie Dupont après 17h »). Les règles sont rechargées dans le system prompt. |
-| 🗺️ **Geocoding météo** | Résolution automatique lat/lon à partir du nom de commune. |
-| 🌐 **Toggle EN/FR** | System prompt déjà multilingue, il ne manque qu'un selector UI + une traduction `en-US.json` complète. |
 
 ### Infra / Qualité
 | Idée | Impact |
@@ -317,8 +338,6 @@ Le runtime reste sur les fichiers locaux (source de vérité versionnée en Git)
 | 🔒 **`PostgresSaver`** au lieu de `MemorySaver` | Historique de conversation persistant entre redémarrages. |
 | 🏎️ **Cache Redis** sur les lectures Notion | Rate-limits Notion (3 req/s) serrés — cacher 5-10s réduit les 429. |
 | 🧪 **Tests E2E sur Notion staging** | Un workspace Notion dédié avec teardown après chaque run. |
-| 🚢 **Déploiement HuggingFace Space** (Docker) | Space public pour la démo, Gemma local atteignable via Cloudflare Tunnel, BYOK pour les reviewers. |
-| 📊 **Cost dashboard Langfuse** | €/conversation par modèle pour valider le ROI Gemma self-hosted vs Anthropic. |
 
 ---
 
@@ -363,12 +382,5 @@ madeleine-agent/
 ├── public/                       ← logos, favicon, palette CSS
 ├── tests/                        ← 26 tests unitaires (< 1 s, offline)
 └── docs/
-    └── architecture.md           ← diagrammes Mermaid + flux + choix de design
+    └── demo.gif                  ← démo iPhone PWA (texte + voix + mail réel + chart)
 ```
-
----
-
-## Auteur
-
-**Edouard Foussier** — AI Engineer Freelance
-[edouardfoussier.com](https://edouardfoussier.com) · [LinkedIn](https://www.linkedin.com/in/edouardf) · edouardfoussier@gmail.com

@@ -3,7 +3,7 @@
 > Conversational AI agent for **Madeleine Croûton**, a French baker-pastry chef in *Saint-Germain-des-Croissants*.
 > AI Sisters — Senior AI Engineer technical test (FR).
 
-A LangChain / LangGraph agent wired to **4 Notion databases**, **OpenWeatherMap** and **SMTP**, served through a mobile-friendly **Chainlit** UI in **text + voice**. The LLM is switchable at runtime via a chat-settings dropdown — **Claude Haiku 4.5** (default), **GPT-4.1 mini**, or **Gemma 4 26B MoE (Q4_K_M) self-hosted** (Nvidia DGX Spark, llama.cpp OpenAI-compatible). Voice mode runs on **OpenAI Realtime `gpt-realtime`**.
+A LangChain / LangGraph agent wired to **4 Notion databases**, **OpenWeatherMap** and **SMTP**, served through a mobile-friendly **Chainlit** UI in **text + voice**. The LLM is switchable at runtime via a chat-settings dropdown — **Claude Haiku 4.5** (default), **GPT-4.1 mini**, or **Gemma 4 26B MoE (Q4_K_M) self-hosted**. Voice mode runs on **OpenAI Realtime `gpt-realtime`**.
 
 > *« Moi, les ordinateurs, j'y comprends rien. Mais si votre machin peut me dire combien de baguettes pétrir demain matin à 4h sans que je me retrouve avec 200 pains rassis ou 3 baguettes pour tout le village… là, je suis preneuse. »*
 > — Madeleine
@@ -83,7 +83,7 @@ Because I run **Gemma 4 26B MoE (Q4_K_M)** on an Nvidia DGX Spark at home (llama
 |---|---|---|
 | `forecast_production(target_date, weeks_back, top_n)` | Tomorrow's baking plan, blending **weather × same-weekday sales × current stock**. Falls back to "any matching weekday" when the dataset doesn't cover the last 4 weeks. | 📦 + 📊 + OpenWeatherMap |
 
-### 📈 Inline visualisation (inspired by [nao](https://github.com/getnao/nao))
+### 📈 Inline visualisation
 | Tool | Role |
 |---|---|
 | `render_sales_chart(products?, since_days, reference_date)` | Single product → daily line. Multi (`['croissant', 'baguette']`) → overlaid lines with legend. None → top-5 bar. Rendered via `cl.Plotly` in the bakery palette. |
@@ -162,8 +162,3 @@ uv run python scripts/sync_langfuse.py
 Pushes the `madeleine-system` and `madeleine-judge` templates to **Prompt Management** (mustache, versioned, `production` label) plus the 11-scenario golden set to **Datasets**. Local files remain the source of truth; Langfuse serves as the UI for prompt iteration, annotation queues, and observation-level LLM-as-a-judge automations ([Langfuse v4](https://langfuse.com/docs/v4)).
 
 ---
-
-## Author
-
-**Edouard Foussier** — AI Engineer Freelance
-[edouardfoussier.com](https://edouardfoussier.com) · [LinkedIn](https://www.linkedin.com/in/edouardf) · edouardfoussier@gmail.com
