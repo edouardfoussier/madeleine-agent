@@ -23,7 +23,9 @@ class Settings(BaseSettings):
     llm_provider: Literal["gemma", "anthropic", "openai"] = "anthropic"
     llm_fallback_provider: Literal["gemma", "anthropic", "openai", ""] = "anthropic"
 
-    gemma_model: str = "gemma-26b"
+    # Self-hosted on a DGX Spark via llama.cpp OpenAI-compatible endpoint.
+    # Actual weights = Gemma 4 26B MoE (Q4_K_M quantization).
+    gemma_model: str = "gemma-4-26b-moe"
     anthropic_model: str = "claude-haiku-4-5"
     openai_model: str = "gpt-4.1-mini"
 
@@ -41,10 +43,11 @@ class Settings(BaseSettings):
     notion_db_orders: str = ""
 
     # Weather
+    # Default = Bormes-les-Mimosas (Var, Provence) — Madeleine is in a village, not a big city.
     openweather_api_key: str = ""
-    bakery_lat: float = 43.6045
-    bakery_lon: float = 1.4442
-    bakery_city: str = "Toulouse"
+    bakery_lat: float = 43.1496
+    bakery_lon: float = 6.3417
+    bakery_city: str = "Bormes-les-Mimosas"
 
     # SMTP
     smtp_host: str = "sandbox.smtp.mailtrap.io"

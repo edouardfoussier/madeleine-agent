@@ -61,7 +61,10 @@ def forecast_production(
         Field(
             description=(
                 "Date pour laquelle prédire la production, au format YYYY-MM-DD. "
-                "Par défaut : demain."
+                "**Par défaut : DEMAIN** (aujourd'hui + 1 jour). "
+                "Si Madeleine dit « demain matin » → laisse vide ou passe `today + 1`. "
+                "Ne passe la date d'aujourd'hui QUE si Madeleine demande explicitement "
+                "une prévision pour « aujourd'hui » / « ce jour »."
             )
         ),
     ] = None,
@@ -86,7 +89,7 @@ def forecast_production(
 
     Croise 3 sources :
     1. L'historique des ventes du **même jour de la semaine** sur les N dernières semaines
-    2. La **météo prévue** pour la date cible (OpenWeatherMap)
+    2. La **météo prévue** pour la date cible (OpenWeatherMap, source de vérité)
     3. Le **stock actuel** des ingrédients clés (alerte si risque de rupture)
 
     Retourne pour chaque produit : moyenne historique, prévision ajustée, écart-type
@@ -94,11 +97,10 @@ def forecast_production(
     """
     target = date.fromisoformat(target_date) if target_date else date.today() + timedelta(days=1)
 
-    # ─── 1. Weather ───
+    # ─── 1. Weather (OpenWeatherMap is the source of truth for a forecast) ───
     try:
         weather = get_forecast_for_date(target)
         weather_bucket = _weather_bucket(weather)
-        weather_mult = WEATHER_MULTIPLIERS[weather_bucket]
         weather_note = (
             f"{weather['description_fr']} (~{weather['avg_temp_c']}°C, "
             f"pluie {weather['total_rain_mm']} mm)"
@@ -107,8 +109,9 @@ def forecast_production(
         logger.warning("Weather forecast unavailable: %s", e)
         weather = {"description_fr": "météo indisponible"}
         weather_bucket = "neutral"
-        weather_mult = 1.0
         weather_note = "météo indisponible"
+
+    weather_mult = WEATHER_MULTIPLIERS[weather_bucket]
 
     # ─── 2. Historical sales, same weekday ───
     reference_dates = _same_weekday_dates(target, weeks_back)
@@ -116,6 +119,26 @@ def forecast_production(
     newest = max(reference_dates)
     all_sales = list_sales(since=oldest, until=newest)
     same_weekday_sales = [s for s in all_sales if s["date"] in {d.isoformat() for d in reference_dates}]
+
+    # Fallback: if the requested weeks_back window doesn't intersect the dataset
+    # (typical when the test dataset is a few weeks old), widen the search to
+    # ALL available history and keep only the same weekday.
+    history_fallback_note: str | None = None
+    if not same_weekday_sales:
+        full_history = list_sales()
+        target_wd = target.weekday()
+        same_weekday_sales = [
+            s for s in full_history
+            if s.get("date") and date.fromisoformat(s["date"]).weekday() == target_wd
+        ]
+        if same_weekday_sales:
+            history_dates = sorted({s["date"] for s in same_weekday_sales})
+            history_fallback_note = (
+                f"Pas de données sur les {weeks_back} dernières semaines — "
+                f"j'ai utilisé tout l'historique disponible pour les "
+                f"{FRENCH_WEEKDAYS[target_wd]}s ({len(history_dates)} jour(s), "
+                f"du {history_dates[0]} au {history_dates[-1]})."
+            )
 
     # Group by product → list of daily quantities
     per_product: dict[str, list[float]] = {}
@@ -186,6 +209,7 @@ def forecast_production(
         ),
         "recommendations": recommendations,
         "stock_warnings": warnings,
+        "history_note": history_fallback_note,
         "caveat": (
             "Prévision indicative basée sur un historique court (brief : ~2 semaines). "
             "À affiner avec le feeling artisanal de Madeleine."

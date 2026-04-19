@@ -80,17 +80,38 @@ def get_notion_client(settings: Settings | None = None) -> Client:
     return Client(auth=settings.notion_token)
 
 
+@lru_cache(maxsize=16)
+def _resolve_data_source_id(database_id: str) -> str:
+    """Look up the primary data-source id for a database.
+
+    Since Notion API 2025-09-03, databases are containers referencing one or
+    more data sources. Queries go through ``data_sources.query`` using the
+    data-source id, not the legacy database id. For our 4 bakery databases,
+    each has exactly one data source; we pick the first.
+    """
+    client = get_notion_client()
+    db = client.databases.retrieve(database_id=database_id)
+    sources = db.get("data_sources") or []
+    if not sources:
+        raise RuntimeError(
+            f"Notion database {database_id} exposes no data_sources. "
+            "Share the database with your integration and try again."
+        )
+    return sources[0]["id"]
+
+
 @retry(stop=stop_after_attempt(3), wait=wait_exponential_jitter(initial=1, max=8))
 def _query_all(database_id: str, **query_kwargs: Any) -> list[dict[str, Any]]:
-    """Page through a Notion database query until all results are collected."""
+    """Page through a Notion data-source query until all results are collected."""
     client = get_notion_client()
+    data_source_id = _resolve_data_source_id(database_id)
     results: list[dict[str, Any]] = []
     start_cursor: str | None = None
     while True:
-        payload: dict[str, Any] = {"database_id": database_id, **query_kwargs}
+        payload: dict[str, Any] = {"data_source_id": data_source_id, **query_kwargs}
         if start_cursor:
             payload["start_cursor"] = start_cursor
-        resp = client.databases.query(**payload)
+        resp = client.data_sources.query(**payload)
         results.extend(resp.get("results", []))
         if not resp.get("has_more"):
             break
@@ -211,8 +232,9 @@ def create_supplier_order(
     if notes:
         properties["Notes"] = {"rich_text": [{"text": {"content": notes}}]}
 
+    data_source_id = _resolve_data_source_id(settings.notion_db_orders)
     page = client.pages.create(
-        parent={"database_id": settings.notion_db_orders},
+        parent={"type": "data_source_id", "data_source_id": data_source_id},
         properties=properties,
     )
     logger.info("Created supplier order %s for %s (€%s)", reference, supplier, amount_eur)

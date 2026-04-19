@@ -59,6 +59,14 @@ def _build(provider: Provider, settings: Settings) -> BaseChatModel:
     raise ValueError(f"Unknown provider: {provider}")
 
 
+def build_llm_for_provider(provider: Provider, settings: Settings | None = None) -> BaseChatModel:
+    """Build a model for an *explicit* provider, bypassing the env default.
+
+    Used by the UI to let users switch model on the fly (Chainlit chat settings).
+    """
+    return _build(provider, settings or get_settings())
+
+
 def get_llm(settings: Settings | None = None) -> BaseChatModel:
     """Return the configured LLM, with fallback wired in if configured.
 

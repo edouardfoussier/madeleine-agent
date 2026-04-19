@@ -14,23 +14,28 @@ auto_tag_thread = true
 enabled = false
 
 [UI]
-name = "Madeleine Agent"
+name = "Assistant Madeleine"
 description = "🥐 Assistant IA pour Madeleine Croûton, boulangère à Saint-Germain-des-Croissants"
 default_collapse_content = true
 cot = "tool_call"
-
-[UI.theme]
-default = "light"
+# Force French locale for every visitor (overrides the browser language).
+# Available translations live in .chainlit/translations/*.json
+language = "fr-FR"
+# Custom stylesheet — warm boulangerie palette (see public/style.css).
+custom_css = "/public/style.css"
+# Logos & favicon auto-discovered by Chainlit from public/logo_{light,dark}.png
+# and public/favicon.png (no explicit option needed).
+default_theme = "light"
 layout = "default"
-
-[UI.theme.light]
-background = "#FFF8F0"
-paper = "#FFFFFF"
-
-[UI.theme.light.primary]
-main = "#B5651D"
-dark = "#8B4513"
-light = "#E0A879"
+# Slightly larger avatars so the "M" monogram reads well at arm's length.
+avatar_size = 36
+# Single-image shortcut: Chainlit uses this URL for every assistant / tool
+# step avatar, bypassing the per-slug `/avatars/<name>.png` lookup. Keeps
+# public/ tidy (one file instead of one per tool name).
+default_avatar_file_url = "/public/favicon.png"
+# NB: Chainlit 2.11 no longer reads [UI.theme.*] palette blocks (the UISettings
+# pydantic model drops them). All color theming happens in public/style.css by
+# overriding the shadcn/ui HSL variables (--primary, --background, etc.).
 
 [meta]
 generated_by = "madeleine-agent"

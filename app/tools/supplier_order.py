@@ -113,12 +113,39 @@ def envoyer_commande_fournisseur(
         str | None,
         Field(description="Notes complémentaires pour le fournisseur (facultatif)."),
     ] = None,
+    email_body: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Corps **exact** du mail à envoyer. À utiliser après avoir récapitulé "
+                "le mail à Madeleine mot pour mot : tu colles ici exactement ce "
+                "qu'elle a validé. Si laissé à None, un template par défaut est utilisé "
+                "(à n'utiliser que si le tool est appelé sans récap préalable)."
+            )
+        ),
+    ] = None,
+    email_subject: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Objet du mail. Si None, un sujet horodaté est généré automatiquement. "
+                "À aligner avec ce que tu as montré à Madeleine."
+            )
+        ),
+    ] = None,
 ) -> dict:
     """Envoie un email de commande au fournisseur ET enregistre la commande dans Notion.
 
     ⚠️ **Action irréversible** : un vrai email SMTP est envoyé (en mode sandbox
     par défaut, via Mailtrap). Toujours confirmer avec Madeleine avant d'appeler
     cet outil.
+
+    **Workflow recommandé (enforcé par le system prompt) :**
+    1. Tour 1 — tu rédiges le corps exact du mail et le montres à Madeleine.
+    2. Tour 2 — Madeleine dit « oui, envoie ». Tu appelles ce tool en passant :
+       - `email_body` = texte **copié-collé identique** à ce que tu as montré
+       - `email_subject` = objet que tu as proposé
+       Les mots envoyés doivent matcher 1:1 ce que Madeleine a validé.
 
     Usage typique :
     - *« Prépare-moi un mail pour commander 50kg de farine T65 chez Minoterie Dupont »*
@@ -130,8 +157,10 @@ def envoyer_commande_fournisseur(
             f"Aucun email connu pour le fournisseur '{info['supplier']}'. Ajoutez-le dans Notion."
         )
 
-    subject = f"Commande {datetime.now().strftime('%Y%m%d-%H%M')} — {info['supplier']}"
-    body = _generate_email_body(info["supplier"], products_description, delivery_date, notes or "")
+    subject = email_subject or f"Commande {datetime.now().strftime('%Y%m%d-%H%M')} — {info['supplier']}"
+    body = email_body or _generate_email_body(
+        info["supplier"], products_description, delivery_date, notes or ""
+    )
 
     # 1) Send email
     send_result = send_email(to=info["email"], subject=subject, body=body)
@@ -157,7 +186,9 @@ def envoyer_commande_fournisseur(
         "amount_eur": round(amount_eur, 2),
         "delivery_date": delivery_date,
         "mode": send_result["mode"],
-        "email_preview": body,
+        "email_subject_sent": subject,
+        "email_body_sent": body,
+        "email_body_source": "custom" if email_body else "template",
         "message": (
             f"Commande {reference} envoyée à {info['supplier']} ({info['email']}) "
             f"pour {round(amount_eur, 2)} € — {'mode sandbox (Mailtrap)' if send_result['mode'] == 'sandbox' else 'envoi réel'}."

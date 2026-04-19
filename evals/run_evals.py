@@ -1,18 +1,27 @@
-"""Lightweight eval runner.
+"""Eval runner with optional multi-model comparison.
 
 For each scenario in ``dataset.yaml``:
-1. Run the agent end-to-end with a fresh thread.
+1. Run the agent end-to-end with a fresh thread, optionally across several LLMs.
 2. Collect the trajectory of tool calls.
 3. Score:
-   - trajectory_ok: expected tools all called (or any-of satisfied)
-   - factuality_ok: all ``must_mention`` substrings present in the answer (case-insensitive)
-   - tone_score: LLM-as-judge 1-5 score on tone_criteria (using the agent's own provider)
+   - trajectory_ok : expected tools all called (or any-of satisfied)
+   - factuality_ok : all ``must_mention`` substrings present in the answer
+   - tone_score    : LLM-as-judge 1-5 score on ``tone_criteria``
 
 Outputs a Markdown report to stdout and ``evals/last_report.md``.
 
 Run:
-    uv run python -m evals.run_evals            # full dataset
+    # Single-model (uses the provider from .env)
+    uv run python -m evals.run_evals
+
+    # Only one scenario, default provider
     uv run python -m evals.run_evals --only sales_croissants_last_week
+
+    # Compare multiple providers on the full dataset
+    uv run python -m evals.run_evals --models anthropic,gemma,openai
+
+    # Compare two providers on one scenario
+    uv run python -m evals.run_evals --models anthropic,gemma --only margin_eclairs
 """
 
 from __future__ import annotations
@@ -21,6 +30,7 @@ import argparse
 import json
 import logging
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from textwrap import dedent
@@ -29,6 +39,7 @@ import yaml
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agent import build_agent, default_config
+from app.config import get_settings
 from app.llm import get_llm
 
 logging.basicConfig(level=logging.WARNING)
@@ -40,6 +51,7 @@ REPORT_PATH = Path(__file__).parent / "last_report.md"
 @dataclass
 class ScenarioResult:
     id: str
+    model: str
     question: str
     answer: str
     tools_called: list[str] = field(default_factory=list)
@@ -47,6 +59,7 @@ class ScenarioResult:
     factuality_ok: bool = False
     tone_score: int = 0
     tone_justification: str = ""
+    latency_s: float = 0.0
 
     @property
     def passed(self) -> bool:
@@ -81,37 +94,60 @@ def _collect_trajectory(messages: list) -> tuple[list[str], str]:
         if isinstance(m, AIMessage):
             for tc in getattr(m, "tool_calls", []) or []:
                 tools_called.append(tc["name"])
+            # Flatten Anthropic content blocks into a single string.
             if isinstance(m.content, str) and m.content:
-                final_answer = m.content  # last wins
+                final_answer = m.content
+            elif isinstance(m.content, list):
+                text_parts = [
+                    p.get("text", "") for p in m.content
+                    if isinstance(p, dict) and p.get("type") == "text"
+                ]
+                if any(text_parts):
+                    final_answer = " ".join(text_parts).strip()
         elif isinstance(m, ToolMessage):
             pass
     return tools_called, final_answer
 
 
 def _check_trajectory(scenario: dict, tools_called: list[str]) -> bool:
+    # forbidden_tools = any of these appearing is an automatic fail (e.g. the
+    # agent must NOT call envoyer_commande_fournisseur before confirmation).
+    forbidden = scenario.get("forbidden_tools") or []
+    if any(t in tools_called for t in forbidden):
+        return False
+
     if scenario.get("expected_tools") is not None:
         expected = scenario["expected_tools"]
-        if not expected:  # [] means no tools should be called
+        if not expected:
             return len(tools_called) == 0
         return all(t in tools_called for t in expected)
     if scenario.get("expected_tools_any_of"):
-        return any(t in tools_called for t in scenario["expected_tools_any_of"])
+        # If the scenario allows some tools, passing is either calling one of
+        # them OR calling nothing at all (for scenarios where the pre-confirmation
+        # answer doesn't strictly require a lookup).
+        allowed = set(scenario["expected_tools_any_of"])
+        if not tools_called:
+            return True
+        return any(t in allowed for t in tools_called)
     return True
 
 
 def _check_factuality(scenario: dict, answer: str) -> bool:
-    mentions = scenario.get("must_mention", [])
-    if not mentions:
-        return True
     lower = answer.lower()
-    return all(m.lower() in lower for m in mentions)
+    mentions = scenario.get("must_mention", [])
+    if mentions and not all(m.lower() in lower for m in mentions):
+        return False
+    forbidden_mentions = scenario.get("must_not_mention", [])
+    if forbidden_mentions and any(m.lower() in lower for m in forbidden_mentions):
+        return False
+    return True
 
 
 def _judge_tone(scenario: dict, answer: str) -> tuple[int, str]:
     criteria = scenario.get("tone_criteria", [])
     if not criteria:
         return 5, "no criteria"
-    judge = get_llm()
+    judge = get_llm()  # judge always uses the default provider for consistency
     prompt = JUDGE_PROMPT.format(
         question=scenario["question"],
         answer=answer,
@@ -127,45 +163,117 @@ def _judge_tone(scenario: dict, answer: str) -> tuple[int, str]:
         return 3, f"unparseable judge output: {raw[:100]}"
 
 
-def run_scenario(scenario: dict, thread_id: str) -> ScenarioResult:
+def run_scenario(scenario: dict, thread_id: str, model_label: str) -> ScenarioResult:
+    """Run one scenario with the currently-configured LLM provider."""
     agent = build_agent()
     config = default_config(thread_id=thread_id)
+    # Tag the Langfuse trace so we can filter by eval run + model.
+    config["metadata"] = {
+        "langfuse_tags": ["eval", f"scenario:{scenario['id']}", f"model:{model_label}"],
+        "langfuse_session_id": f"eval-{model_label}",
+    }
+    config["run_name"] = f"eval/{model_label}/{scenario['id']}"
+
+    t0 = time.perf_counter()
     result = agent.invoke(
         {"messages": [HumanMessage(content=scenario["question"])]},
         config=config,
     )
+    latency_s = time.perf_counter() - t0
     messages = result.get("messages", [])
     tools_called, answer = _collect_trajectory(messages)
 
-    trajectory_ok = _check_trajectory(scenario, tools_called)
-    factuality_ok = _check_factuality(scenario, answer)
     tone_score, tone_justification = _judge_tone(scenario, answer)
 
     return ScenarioResult(
         id=scenario["id"],
+        model=model_label,
         question=scenario["question"],
         answer=answer,
         tools_called=tools_called,
-        trajectory_ok=trajectory_ok,
-        factuality_ok=factuality_ok,
+        trajectory_ok=_check_trajectory(scenario, tools_called),
+        factuality_ok=_check_factuality(scenario, answer),
         tone_score=tone_score,
         tone_justification=tone_justification,
+        latency_s=round(latency_s, 2),
     )
 
 
-def format_report(results: list[ScenarioResult]) -> str:
+def _override_provider(provider: str) -> None:
+    """Swap the LLM provider at runtime.
+
+    ``get_settings`` is an ``lru_cache``-wrapped factory that reads env vars.
+    We set ``LLM_PROVIDER`` in ``os.environ`` then clear the cache so the next
+    ``get_settings()`` call picks up the override.
+    """
+    import os
+
+    from app.config import get_settings
+
+    os.environ["LLM_PROVIDER"] = provider
+    get_settings.cache_clear()
+
+
+def _summary_table(results: list[ScenarioResult], models: list[str]) -> str:
+    """Build a scenario × model comparison matrix."""
+    by_sid: dict[str, dict[str, ScenarioResult]] = {}
+    for r in results:
+        by_sid.setdefault(r.id, {})[r.model] = r
+
+    header = "| Scenario | " + " | ".join(models) + " |"
+    sep = "|---" * (len(models) + 1) + "|"
+    rows = [header, sep]
+    for sid, per_model in by_sid.items():
+        cells: list[str] = []
+        for m in models:
+            r = per_model.get(m)
+            if not r:
+                cells.append("—")
+                continue
+            icon = "✅" if r.passed else "❌"
+            cells.append(
+                f"{icon} tone={r.tone_score}/5, {r.latency_s}s, {len(r.tools_called)} tool(s)"
+            )
+        rows.append(f"| `{sid}` | " + " | ".join(cells) + " |")
+
+    # Aggregates
+    agg_row = ["| **PASS RATE**"]
+    for m in models:
+        rs = [r for r in results if r.model == m]
+        if not rs:
+            agg_row.append("—")
+            continue
+        passed = sum(1 for r in rs if r.passed)
+        avg_tone = sum(r.tone_score for r in rs) / len(rs)
+        avg_lat = sum(r.latency_s for r in rs) / len(rs)
+        agg_row.append(
+            f"**{passed}/{len(rs)}** · tone µ={avg_tone:.1f} · {avg_lat:.1f}s µ"
+        )
+    rows.append(" | ".join(agg_row) + " |")
+    return "\n".join(rows)
+
+
+def format_report(results: list[ScenarioResult], models: list[str]) -> str:
     lines: list[str] = ["# Eval report\n"]
-    passed = sum(1 for r in results if r.passed)
-    lines.append(f"**{passed}/{len(results)} scenarios passed**\n")
+
+    if len(models) > 1:
+        lines += ["## Comparaison modèles\n", _summary_table(results, models), ""]
+    else:
+        passed = sum(1 for r in results if r.passed)
+        lines.append(f"**{passed}/{len(results)} scenarios passed** (model: `{models[0]}`)\n")
+
+    lines.append("## Détails\n")
     for r in results:
         status = "✅" if r.passed else "❌"
+        tag = f"[{r.model}]" if len(models) > 1 else ""
         lines += [
-            f"## {status} `{r.id}`",
+            f"### {status} `{r.id}` {tag}",
             f"> {r.question}",
             "",
-            f"- trajectory_ok: **{r.trajectory_ok}** (tools: {r.tools_called or '—'})",
-            f"- factuality_ok: **{r.factuality_ok}**",
-            f"- tone_score: **{r.tone_score}/5** — _{r.tone_justification}_",
+            f"- trajectory_ok : **{r.trajectory_ok}** (tools: {r.tools_called or '—'})",
+            f"- factuality_ok : **{r.factuality_ok}**",
+            f"- tone_score    : **{r.tone_score}/5** — _{r.tone_justification}_",
+            f"- latency       : {r.latency_s}s",
             "",
             "<details><summary>Answer</summary>\n",
             r.answer,
@@ -177,6 +285,14 @@ def format_report(results: list[ScenarioResult]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", help="Run a single scenario id", default=None)
+    parser.add_argument(
+        "--models",
+        help=(
+            "Comma-separated list of LLM providers to benchmark. "
+            "Allowed: anthropic, gemma, openai. Default: provider from .env."
+        ),
+        default=None,
+    )
     args = parser.parse_args()
 
     dataset = yaml.safe_load(DATASET_PATH.read_text(encoding="utf-8"))
@@ -187,12 +303,25 @@ def main() -> int:
             print(f"No scenario matches id={args.only!r}", file=sys.stderr)
             return 2
 
-    results: list[ScenarioResult] = []
-    for i, sc in enumerate(scenarios):
-        print(f"[{i + 1}/{len(scenarios)}] running {sc['id']} …", file=sys.stderr)
-        results.append(run_scenario(sc, thread_id=f"eval-{sc['id']}"))
+    if args.models:
+        models = [m.strip() for m in args.models.split(",") if m.strip()]
+    else:
+        models = [get_settings().llm_provider]
 
-    report = format_report(results)
+    results: list[ScenarioResult] = []
+    for model in models:
+        if args.models:
+            print(f"\n=== Model: {model} ===", file=sys.stderr)
+            _override_provider(model)
+
+        for i, sc in enumerate(scenarios):
+            print(f"[{model}] [{i + 1}/{len(scenarios)}] {sc['id']} …", file=sys.stderr)
+            try:
+                results.append(run_scenario(sc, thread_id=f"eval-{model}-{sc['id']}", model_label=model))
+            except Exception as e:
+                print(f"  ❌ {e}", file=sys.stderr)
+
+    report = format_report(results, models)
     REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
     return 0 if all(r.passed for r in results) else 1

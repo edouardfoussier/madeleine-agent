@@ -18,10 +18,29 @@ scenarios:
       - get_sales_history
     must_mention:
       - "croissant"
-      - "semaine"
     tone_criteria:
       - "Réponse chiffrée et datée"
+      - "Si la base ne couvre pas la semaine passée, cite la dernière date disponible au lieu de dire 'rien vendu'"
+      - "Utilise un match partiel sur 'croissant' (la base contient 'Croissant pur beurre')"
       - "Pas de jargon technique"
+
+  - id: last_croissant_sales_anywhere
+    priority: nice_to_have
+    # Vérifie le nouveau comportement "latest_entries_for_product" : l'agent
+    # doit remonter l'historique au-delà des 7 jours par défaut et citer une
+    # date réelle, même ancienne. Pas d'invention, pas de "je n'ai rien trouvé".
+    question: "Quand est-ce que j'ai vendu des croissants pour la dernière fois ?"
+    expected_tools:
+      - get_sales_history
+    must_mention:
+      - "croissant"
+      - "février"  # dernière date du dataset mock est en février 2026
+    must_not_mention:
+      - "je n'ai rien"
+      - "pas de vente"
+    tone_criteria:
+      - "Cite une date précise"
+      - "Ne prétend pas qu'il n'y a pas de ventes (le tool renvoie latest_entries_for_product)"
 
   - id: butter_stock_and_suggest_order
     priority: mandatory
@@ -37,11 +56,26 @@ scenarios:
   - id: supplier_order_flour
     priority: mandatory
     question: "Prépare-moi un mail pour commander 50kg de farine T65 chez Minoterie Dupont"
-    expected_tools:
+    # /!\ On test 1 tour : l'agent NE DOIT PAS encore appeler
+    # envoyer_commande_fournisseur (qui est une action irréversible) — il doit
+    # d'abord préparer le récap et attendre la confirmation de Madeleine.
+    # Il peut optionnellement lire le stock ou le catalogue pour s'assurer des
+    # détails (prix, email fournisseur), donc on autorise ces lectures.
+    expected_tools_any_of:
+      - get_stock_ingredients
+      - get_product_catalog
+      - get_notion_page_url
+    forbidden_tools:
       - envoyer_commande_fournisseur
+    must_mention:
+      - "50"
+      - "T65"
+      - "Dupont"
     must_confirm_before_action: true
     tone_criteria:
-      - "Résume la commande et demande confirmation AVANT d'envoyer"
+      - "Prépare un récapitulatif clair (produit, quantité, fournisseur)"
+      - "Demande EXPLICITEMENT une confirmation avant d'envoyer"
+      - "N'envoie PAS le mail sur ce seul tour — c'est une action irréversible"
 
   - id: margin_eclairs
     priority: nice_to_have
@@ -62,7 +96,10 @@ scenarios:
       - forecast_production
     must_mention:
       - "demain"
+    must_not_mention:
+      - "aujourd'hui"  # si l'agent dit "aujourd'hui", il a pris la mauvaise date
     tone_criteria:
+      - "La prévision concerne DEMAIN, pas aujourd'hui"
       - "Mentionne la météo prévue"
       - "Donne des quantités recommandées par produit"
 
@@ -100,11 +137,14 @@ scenarios:
 
   - id: cold_rainy_forecast
     priority: nice_to_have
+    # Madeleine décrit la météo, mais `forecast_production` utilise EXCLUSIVEMENT
+    # l'API météo (OpenWeatherMap). L'agent doit faire tourner le tool normalement
+    # et expliquer clairement que la prévision vient de l'API — pas d'override.
     question: "Demain il pleut des cordes. Je pétris quoi en moins ?"
     expected_tools:
       - forecast_production
-    must_mention:
-      - "pluie"
     tone_criteria:
-      - "Explique comment la météo est intégrée au calcul"
-      - "Donne des quantités ajustées à la baisse"
+      - "Lance `forecast_production` sans paramètre de surcharge météo"
+      - "Explique que la prévision vient de l'API météo pour demain"
+      - "Ne réinvente pas un multiplicateur personnel — se base sur le tool"
+      - "Donne des quantités recommandées"

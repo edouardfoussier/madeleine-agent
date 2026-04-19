@@ -1,0 +1,163 @@
+/* ─────────────────────────────────────────────────────────────────────────
+ * Assistant Madeleine — Warm Boulangerie theme
+ *
+ * Chainlit 2.11 ignores `[UI.theme.*]` config.toml blocks AND injects its
+ * own bundle CSS *after* public/style.css in <head>. The consequence is
+ * that plain `:root { --primary: ... }` declarations in this file get
+ * overridden by Chainlit's defaults.
+ *
+ * Fix : mark every custom-property override `!important` — the CSS spec
+ * (CSS Custom Properties §3) explicitly supports this and it's the only
+ * stylesheet-level escape hatch short of patching Chainlit's bundle.
+ *
+ * Palette ref :
+ *   cream       #FAF3E7  hsl(36 68% 94%)   page background
+ *   paper       #FDF9F1  hsl(39 77% 97%)   cards / popovers
+ *   soft-crust  #E8C9A0  hsl(33 60% 77%)   tints, muted
+ *   wheat       #D9A679  hsl(27 56% 66%)   borders, accents
+ *   crust       #C47A4A  hsl(22 52% 53%)   primary terracotta
+ *   crust-dark  #A8623A  hsl(22 49% 44%)   primary hover
+ *   oven-brown  #5A3320  hsl(19 48% 24%)   text
+ * ─────────────────────────────────────────────────────────────────────── */
+
+@import url("https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&family=Caveat:wght@500;700&display=swap");
+
+/* ── Override Chainlit's shadcn tokens (light) ───────────────────────── */
+:root,
+html,
+body {
+  --background: 36 68% 94% !important;
+  --foreground: 19 48% 24% !important;
+  --card: 39 77% 97% !important;
+  --card-foreground: 19 48% 24% !important;
+  --popover: 39 77% 97% !important;
+  --popover-foreground: 19 48% 24% !important;
+
+  --primary: 22 52% 53% !important;
+  --primary-foreground: 0 0% 100% !important;
+
+  --secondary: 33 60% 90% !important;
+  --secondary-foreground: 19 48% 24% !important;
+  --accent: 33 60% 90% !important;
+  --accent-foreground: 19 48% 24% !important;
+  --muted: 33 50% 90% !important;
+  --muted-foreground: 27 25% 40% !important;
+
+  --border: 27 40% 80% !important;
+  --input: 27 40% 85% !important;
+  --ring: 22 52% 53% !important;
+
+  --radius: 0.75rem !important;
+}
+
+/* ── Dark mode intentionally disabled ────────────────────────────────── */
+/* The app ships in light-only mode — the warm boulangerie palette doesn't
+ * translate well to dark surfaces, and a single theme keeps the surface
+ * area tighter for the test.
+ *
+ * Chainlit's ThemeToggle is a shadcn DropdownMenu button containing BOTH
+ * a Sun and a Moon lucide icon (one hidden per theme). Target that exact
+ * signature via :has() — it's unique in the app. */
+button:has(> svg.lucide-sun):has(> svg.lucide-moon),
+button:has(svg.lucide-sun):has(svg.lucide-moon) {
+  display: none !important;
+}
+
+/* ── Typography ───────────────────────────────────────────────────────── */
+html,
+body {
+  font-family: "Quicksand", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+h1 {
+  font-family: "Caveat", "Quicksand", cursive;
+  font-weight: 700;
+}
+
+/* ── Welcome logo: make it the star of the landing page ──────────────── */
+img[src*="/logo"] {
+  max-width: min(420px, 75vw);
+  height: auto;
+  width: auto;
+}
+
+@media (max-width: 640px) {
+  img[src*="/logo"] {
+    max-width: 70vw;
+  }
+}
+
+/* ── User message bubble: filled crust + white text ──────────────────── */
+/* Chainlit uses Tailwind's `bg-accent` utility for the actual user bubble.
+ * Re-map it to primary when it sits inside a user_message. The outer row
+ * is left untouched so alignment/avatar spacing stays intact. */
+[data-step-type="user_message"] .bg-accent,
+[data-step-type="user_message"] [class*="bg-accent"] {
+  background-color: hsl(var(--primary)) !important;
+  color: hsl(var(--primary-foreground)) !important;
+}
+
+[data-step-type="user_message"] .bg-accent *,
+[data-step-type="user_message"] [class*="bg-accent"] * {
+  color: hsl(var(--primary-foreground)) !important;
+}
+
+[data-step-type="user_message"] {
+  border-left: none !important;
+}
+
+/* ── Assistant message: natural, no colored accent ───────────────────── */
+[data-step-type="assistant_message"] {
+  border-left: none !important;
+  background: transparent !important;
+}
+
+/* ── Tool step collapsible: no wheat border ──────────────────────────── */
+[data-step-type="tool"],
+[data-step-type^="tool"],
+details[class*="step"] {
+  border: none !important;
+  box-shadow: none !important;
+}
+
+/* Tool step avatars are served by Chainlit from /avatars/<step_name>.png;
+ * every tool has its own file in public/avatars/ so the "M" monogram
+ * renders instead of an empty fallback circle. */
+
+/* ── Code blocks ─────────────────────────────────────────────────────── */
+pre,
+code {
+  font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  font-size: 0.82rem;
+}
+
+:not(pre) > code {
+  background-color: hsl(var(--muted));
+  color: hsl(var(--primary));
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+
+/* ── Scrollbar ─────────────────────────────────────────────────────────── */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 6px;
+  border: 2px solid hsl(var(--background));
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--primary));
+}
+
+/* ── Watermark footer: keep discreet ──────────────────────────────────── */
+[class*="watermark"],
+a[href*="chainlit.io"] {
+  opacity: 0.55;
+  font-size: 0.75rem;
+}

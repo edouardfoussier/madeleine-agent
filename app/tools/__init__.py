@@ -9,6 +9,7 @@ read/query operations.
 """
 
 from app.tools.forecast import forecast_production
+from app.tools.helpers import calculate, get_notion_page_url
 from app.tools.notion_read import (
     get_product_catalog,
     get_sales_history,
@@ -22,12 +23,16 @@ ALL_TOOLS = [
     get_sales_history,
     envoyer_commande_fournisseur,
     forecast_production,
+    calculate,
+    get_notion_page_url,
 ]
 
 __all__ = [
     "ALL_TOOLS",
+    "calculate",
     "envoyer_commande_fournisseur",
     "forecast_production",
+    "get_notion_page_url",
     "get_product_catalog",
     "get_sales_history",
     "get_stock_ingredients",

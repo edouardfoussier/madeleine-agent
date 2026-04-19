@@ -10,8 +10,18 @@ wheels/
 .env.local
 
 .chainlit/.files/
-.chainlit/translations/
+# Ignore the 20+ builtin language JSON files that Chainlit scaffolds, but
+# keep our French override (the one we actually ship to Madeleine).
+# NB: matching files directly (*.json) rather than the whole dir — `!` negation
+# does NOT work once a parent directory itself is gitignored.
+.chainlit/translations/*.json
+!.chainlit/translations/fr-FR.json
 .files/
+
+# Internal notes kept on disk for debrief / interviews but NOT pushed
+# to the public review repo (the reviewer only needs the README + code).
+docs/RESTITUTION.md
+docs/adr/
 .ruff_cache/
 .mypy_cache/
 .pytest_cache/
