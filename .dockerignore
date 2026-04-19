@@ -1,0 +1,36 @@
+# Keep the Docker build context small + safe.
+# Nothing sensitive goes into the image.
+
+.git
+.github
+.venv
+__pycache__
+*.py[oc]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.deepeval
+
+.env
+.env.local
+*.log
+
+# Local-only files
+.DS_Store
+.idea
+.vscode
+
+# Chainlit runtime artefacts
+.files
+.chainlit/.files
+
+# Docs and heavy dev-only assets
+docs/demo.gif
+evals/reports
+evals/last_report.md
+
+# Build artefacts
+build
+dist
+wheels
+*.egg-info
