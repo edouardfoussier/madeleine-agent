@@ -18,11 +18,11 @@ name = "Assistant Madeleine"
 description = "🥐 Assistant IA pour Madeleine Croûton, boulangère à Saint-Germain-des-Croissants"
 default_collapse_content = true
 cot = "tool_call"
-# Auto-detect from the browser. Custom translations live in
-# .chainlit/translations/*.json — we ship fr-FR (full override) and en-US
-# (three key UI strings). If the visitor's browser language isn't covered,
-# Chainlit falls back to the stock en-US bundled with the package.
-# language = "fr-FR"
+# Force French for the test-technique demo. Comment this line out for the
+# HuggingFace Space deployment so the UI auto-picks the visitor's browser
+# language (we ship fr-FR + en-US translation overrides in
+# .chainlit/translations/).
+language = "fr-FR"
 # Custom stylesheet — warm boulangerie palette (see public/style.css).
 custom_css = "/public/style.css"
 # Logos & favicon auto-discovered by Chainlit from public/logo_{light,dark}.png

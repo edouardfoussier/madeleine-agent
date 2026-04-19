@@ -68,30 +68,67 @@ logger = logging.getLogger(__name__)
 # Starters — homepage tiles mirroring the brief + two bonus scenarios
 # ─────────────────────────────────────────────────────────────────────────────
 
+_STARTERS_FR: list[cl.Starter] = [
+    cl.Starter(
+        label="🥐 Ventes de la semaine dernière",
+        message="Combien de croissants j'ai vendu la semaine dernière ?",
+    ),
+    cl.Starter(
+        label="🧈 Stock de beurre",
+        message="Il me reste combien de beurre ? Faut que je commande ?",
+    ),
+    cl.Starter(
+        label="✉️ Commande de Farine chez Dupont",
+        message="Prépare-moi un mail pour commander 50kg de farine T65 chez Minoterie Dupont.",
+    ),
+    cl.Starter(
+        label="🥖 Production prévue demain",
+        message="Qu'est-ce que je dois pétrir demain matin ? Donne-moi une prévision.",
+    ),
+    cl.Starter(
+        label="📈 Graphique des ventes",
+        message="Fais-moi un graphique de l'évolution des ventes de croissants.",
+    ),
+]
+
+_STARTERS_EN: list[cl.Starter] = [
+    cl.Starter(
+        label="🥐 Last week's sales",
+        message="How many croissants did I sell last week?",
+    ),
+    cl.Starter(
+        label="🧈 Butter stock",
+        message="How much butter do I have left? Should I reorder?",
+    ),
+    cl.Starter(
+        label="✉️ Order flour from Dupont",
+        message="Draft an email to order 50kg of T65 flour from Minoterie Dupont.",
+    ),
+    cl.Starter(
+        label="🥖 Tomorrow's baking plan",
+        message="What should I bake tomorrow morning? Give me a forecast.",
+    ),
+    cl.Starter(
+        label="📈 Sales chart",
+        message="Show me a chart of croissant sales over time.",
+    ),
+]
+
+
 @cl.set_starters
-async def set_starters() -> list[cl.Starter]:
-    return [
-        cl.Starter(
-            label="🥐 Ventes de la semaine dernière",
-            message="Combien de croissants j'ai vendu la semaine dernière ?",
-        ),
-        cl.Starter(
-            label="🧈 Stock de beurre",
-            message="Il me reste combien de beurre ? Faut que je commande ?",
-        ),
-        cl.Starter(
-            label="✉️ Commande de Farine chez Dupont",
-            message="Prépare-moi un mail pour commander 50kg de farine T65 chez Minoterie Dupont.",
-        ),
-        cl.Starter(
-            label="🥖 Production prévue demain",
-            message="Qu'est-ce que je dois pétrir demain matin ? Donne-moi une prévision.",
-        ),
-        cl.Starter(
-            label="📈 Graphique des ventes",
-            message="Fais-moi un graphique de l'évolution des ventes de croissants.",
-        ),
-    ]
+async def set_starters(
+    user: cl.User | None = None,  # noqa: ARG001 — kept for Chainlit's signature
+    language: str | None = None,
+) -> list[cl.Starter]:
+    """Language-aware starter pills.
+
+    Chainlit passes the browser's detected language (``fr-FR``, ``en-US``, …).
+    We serve English starters to anyone whose browser is not French — simple
+    and accurate enough without a real i18n stack.
+    """
+    if language and not language.lower().startswith("fr"):
+        return _STARTERS_EN
+    return _STARTERS_FR
 
 
 # ─────────────────────────────────────────────────────────────────────────────

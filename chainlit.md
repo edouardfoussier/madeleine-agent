@@ -20,7 +20,7 @@ Je peux vous aider à :
 
 Cliquez sur l'icône micro dans la barre de saisie pour me parler directement — je réponds à la voix, mains libres. Utile à 4h du matin les mains dans la pâte.
 
-> Nécessite `OPENAI_API_KEY` configurée dans `.env` (utilise OpenAI Realtime `gpt-realtime`). Sans la clé, seul le mode texte reste actif — c'est gracieux.
+> Nécessite `OPENAI_API_KEY` configurée dans `.env` (utilise OpenAI Realtime `gpt-realtime`). Sans la clé, seul le mode texte reste actif.
 
 ---
 
