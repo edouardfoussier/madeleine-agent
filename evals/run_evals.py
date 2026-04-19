@@ -46,7 +46,22 @@ from app.observability.langfuse_setup import get_langfuse_callbacks
 logging.basicConfig(level=logging.WARNING)
 
 DATASET_PATH = Path(__file__).parent / "dataset.yaml"
-REPORT_PATH = Path(__file__).parent / "last_report.md"
+# Two outputs per run:
+#   - evals/reports/YYYY-MM-DD_HH-MM_<models>.md  → archived, never overwritten
+#   - evals/last_report.md                         → alias to the latest run
+# so you can always open the most recent, while keeping a timestamped archive
+# for before/after comparisons (e.g. Gemma with vs without `think: false`).
+REPORTS_DIR = Path(__file__).parent / "reports"
+LATEST_REPORT_PATH = Path(__file__).parent / "last_report.md"
+
+
+def _build_report_path(models: list[str]) -> Path:
+    from datetime import datetime as _dt
+
+    REPORTS_DIR.mkdir(exist_ok=True)
+    stamp = _dt.now().strftime("%Y-%m-%d_%H-%M")
+    tag = "-".join(sorted(models)) if models else "default"
+    return REPORTS_DIR / f"{stamp}_{tag}.md"
 
 
 @dataclass
@@ -254,7 +269,18 @@ def _push_scores_to_langfuse(lf_callbacks: list, r: ScenarioResult) -> None:
             value=1.0 if r.passed else 0.0,
             data_type="BOOLEAN",
             trace_id=trace_id,
-            comment=f"model={r.model} latency={r.latency_s}s",
+            comment=f"model={r.model}",
+        )
+        # Wall-clock latency as its own score so you can sort/filter traces
+        # by perf in the Langfuse UI without parsing the `passed` comment.
+        # (Langfuse captures per-span timings automatically, but a scenario-
+        # level aggregate is nicer for the cross-model comparison dashboard.)
+        client.create_score(
+            name="latency_s",
+            value=float(r.latency_s),
+            data_type="NUMERIC",
+            trace_id=trace_id,
+            comment=f"wall-clock total on {r.model}",
         )
         client.flush()
     except Exception as e:
@@ -385,8 +411,12 @@ def main() -> int:
                 print(f"  ❌ {e}", file=sys.stderr)
 
     report = format_report(results, models)
-    REPORT_PATH.write_text(report, encoding="utf-8")
+    archive_path = _build_report_path(models)
+    archive_path.write_text(report, encoding="utf-8")
+    LATEST_REPORT_PATH.write_text(report, encoding="utf-8")
     print(report)
+    print(f"\n📄 archived: {archive_path.relative_to(Path.cwd())}", file=sys.stderr)
+    print(f"📄 latest:   {LATEST_REPORT_PATH.relative_to(Path.cwd())}", file=sys.stderr)
     return 0 if all(r.passed for r in results) else 1
 
 

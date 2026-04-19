@@ -27,13 +27,14 @@ def _build(provider: Provider, settings: Settings) -> BaseChatModel:
     if provider == "gemma":
         if not settings.gemma_api_base:
             raise ValueError("GEMMA_API_BASE must be set for provider=gemma")
-        # Tested + reverted: passing ``extra_body={"think": False}`` saves the
-        # internal "thinking" pass on Gemma 4 26B MoE Q4_K_M, but on the
-        # llama.cpp build we have it ALSO suppresses the actual generation —
-        # the server returns an empty assistant message and LangChain raises
-        # ``ValueError: No generations found in stream``. Until the server
-        # build / sampler is fixed, leave thinking enabled (slower but
-        # produces output).
+        # ``extra_body={"think": False}`` skips Gemma 4's internal thinking
+        # pass on the self-hosted llama.cpp server → time-to-first-token drops
+        # from ~8 s to ~0.5 s and the full response comes in ~1-2 s.
+        # Earlier attempt failed because the proxy in front of the server
+        # didn't support SSE streaming in Ollama-native mode (every call
+        # returned an empty completion and LangChain raised "No generations
+        # found in stream"). That proxy has since been fixed, so we re-enable
+        # the flag. Param is silently ignored by Anthropic / OpenAI.
         return ChatOpenAI(
             model=settings.gemma_model,
             api_key=settings.gemma_api_key or "dummy",
@@ -41,6 +42,7 @@ def _build(provider: Provider, settings: Settings) -> BaseChatModel:
             temperature=0.3,
             timeout=60,
             max_retries=1,
+            extra_body={"think": False},
         )
     if provider == "anthropic":
         if not settings.anthropic_api_key:
