@@ -25,6 +25,9 @@ cot = "tool_call"
 language = "fr-FR"
 # Custom stylesheet — warm boulangerie palette (see public/style.css).
 custom_css = "/public/style.css"
+# Injects apple-touch-icon + PWA meta tags so iOS "Add to home screen"
+# uses our favicon (big script "M") instead of a generic thumbnail.
+custom_js = "/public/pwa-setup.js"
 # Logos & favicon auto-discovered by Chainlit from public/logo_{light,dark}.png
 # and public/favicon.png (no explicit option needed).
 default_theme = "light"
