@@ -8,6 +8,12 @@ Ce repo contient un agent LangChain / LangGraph connecté à **4 bases Notion**,
 > *« Moi, les ordinateurs, j'y comprends rien. Mais si votre machin peut me dire combien de baguettes pétrir demain matin à 4h sans que je me retrouve avec 200 pains rassis ou 3 baguettes pour tout le village… là, je suis preneuse. »*
 > — Madeleine
 
+<p align="center">
+  <img src="docs/demo.gif" alt="Démo Madeleine Agent sur iPhone (PWA installée, mode voix + texte)" width="320">
+</p>
+
+> _Démo live sur iPhone — l'app installée en PWA depuis Safari, mode vocal + texte, envoi de mail réel, graphique inline._
+
 ---
 
 ## Table des matières

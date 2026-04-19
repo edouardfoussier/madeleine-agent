@@ -8,6 +8,12 @@ A LangChain / LangGraph agent wired to **4 Notion databases**, **OpenWeatherMap*
 > *« Moi, les ordinateurs, j'y comprends rien. Mais si votre machin peut me dire combien de baguettes pétrir demain matin à 4h sans que je me retrouve avec 200 pains rassis ou 3 baguettes pour tout le village… là, je suis preneuse. »*
 > — Madeleine
 
+<p align="center">
+  <img src="docs/demo.gif" alt="Live demo on iPhone (PWA installed, voice + text, real email send, inline chart)" width="320">
+</p>
+
+> _Live demo on iPhone — the app installed as a PWA from Safari, voice + text modes, real email send, inline chart._
+
 👉 French version of this README : [README.md](README.md) (canonical, more detailed).
 
 ---
