@@ -156,6 +156,7 @@ async def on_audio_start() -> bool:
         on_assistant_transcript_done=_handle_transcript_done,
         on_user_transcript_done=_handle_user_transcript,
         on_speech_started=_handle_user_speech_started,
+        on_speech_stopped=_handle_user_speech_stopped,
         on_response_started=_handle_response_started,
         on_response_completed=_handle_response_completed,
         on_tool_started=_handle_tool_started,
@@ -271,11 +272,26 @@ async def _handle_transcript_done(full: str) -> None:
 
 
 async def _handle_user_transcript(transcript: str) -> None:
-    """Echo back what we think the user said — good UX for hands-free."""
+    """Fill the placeholder user bubble with what Whisper heard.
+
+    The bubble was sent already on ``on_speech_stopped`` so the visual order
+    stays « user » → « assistant », even though Whisper can take a second
+    longer than the TTS of the assistant's first tokens.
+    """
     transcript = (transcript or "").strip()
-    if not transcript:
+    placeholder: cl.Message | None = cl.user_session.get("pending_user_msg")
+    cl.user_session.set("pending_user_msg", None)
+
+    if placeholder is not None:
+        placeholder.content = transcript or "_(inaudible)_"
+        await placeholder.update()
         return
-    await cl.Message(content=transcript, author="Madeleine (voix)", type="user_message").send()
+
+    # No placeholder → fallback: send a fresh bubble so we never lose the transcript
+    if transcript:
+        await cl.Message(
+            content=transcript, author="Madeleine (voix)", type="user_message"
+        ).send()
 
 
 async def _handle_user_speech_started() -> None:
@@ -283,6 +299,24 @@ async def _handle_user_speech_started() -> None:
     Stop playback on the client so the voices don't overlap."""
     with _Silent():
         await cl.context.emitter.send_audio_interrupt()
+
+
+async def _handle_user_speech_stopped() -> None:
+    """Render a placeholder user bubble as soon as the user stops talking.
+
+    Whisper transcription can take a beat (~500 ms), and the model can start
+    streaming its reply transcript in parallel. Without this placeholder, the
+    UI renders « Madeleine » replying BEFORE the user bubble, which feels
+    backwards. We send an empty bubble now, fill it via
+    ``_handle_user_transcript`` once Whisper is done.
+    """
+    msg = cl.Message(
+        content="🎙️ …",
+        author="Madeleine (voix)",
+        type="user_message",
+    )
+    await msg.send()
+    cl.user_session.set("pending_user_msg", msg)
 
 
 async def _handle_response_started() -> None:
