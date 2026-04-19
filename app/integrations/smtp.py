@@ -3,6 +3,10 @@
 Two modes:
 - **Sandbox (default)** — Mailtrap. Safe for the demo: emails never leave.
 - **Live** — Gmail. Requires an app password. Enable with ``SMTP_LIVE=true``.
+
+Mails are sent as **multipart/alternative** : a plain-text part (the raw body)
+plus an HTML part (markdown rendered to HTML). Gmail/Outlook/etc. prefer the
+HTML view, old/CLI clients fall back to plain text.
 """
 
 from __future__ import annotations
@@ -15,6 +19,36 @@ from email.utils import formataddr, make_msgid
 from app.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+_HTML_WRAPPER = """\
+<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', \
+Helvetica, Arial, sans-serif; color: #2a2a2a; line-height: 1.5;">
+{content}
+</body>
+</html>"""
+
+
+def _render_markdown_to_html(body: str) -> str | None:
+    """Render a markdown body to a styled HTML fragment for mail clients.
+
+    Returns ``None`` if the lib is missing at runtime (we fall back to
+    plain-text only rather than crash).
+    """
+    try:
+        import markdown  # type: ignore
+    except ImportError:
+        logger.info("markdown lib not available — sending plain-text only")
+        return None
+    html_fragment = markdown.markdown(
+        body,
+        extensions=["extra", "sane_lists", "nl2br"],
+        output_format="html5",
+    )
+    return _HTML_WRAPPER.format(content=html_fragment)
 
 
 def send_email(
@@ -58,7 +92,12 @@ def send_email(
     msg["Message-ID"] = make_msgid(domain="chez-madeleine.fr")
     if reply_to:
         msg["Reply-To"] = reply_to
+    # Plain-text part first (set_content) — fallback for CLI / old clients.
     msg.set_content(body)
+    # HTML part — what Gmail/Outlook/etc. actually render.
+    html_body = _render_markdown_to_html(body)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
 
     logger.info(
         "Sending email to=%s%s subject=%s via host=%s live=%s",
