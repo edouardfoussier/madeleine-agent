@@ -266,28 +266,26 @@ class RealtimeSession:
         self._pending_audio_bytes += len(pcm16_bytes)
 
     async def commit_audio(self) -> None:
-        """Manually commit the input buffer (only needed if VAD is disabled).
+        """No-op under server VAD — OpenAI auto-commits when the user stops.
 
-        Chainlit's ``on_audio_end`` fires when the user clicks the mic to stop.
-        With server VAD enabled the turn is already committed, so this is
-        normally a no-op. We skip outright if we haven't received at least
-        100 ms of audio — otherwise the server returns
-        ``input_audio_buffer_commit_empty / buffer too small``, which would
-        surface as a red error banner in the UI for a click with no speech.
+        Chainlit's ``on_audio_end`` fires every time the user clicks the mic
+        button to stop. We keep the call path for future deployments that
+        may switch to manual turn detection, but under ``server_vad`` (our
+        default) we MUST NOT forward a commit ourselves. Two failure modes
+        we were hitting:
+
+        1. Mic clicked without speaking → the buffer is empty server-side
+           even if we sent a few hundred ms of silence — ``buffer too
+           small`` error.
+        2. Mic clicked right after the VAD already auto-committed a turn →
+           the buffer has been consumed — same error.
+
+        With VAD on, there is literally nothing for us to commit, ever.
         """
-        if self._connection is None:
-            return
-        MIN_COMMIT_BYTES = SAMPLE_RATE_HZ * 2 * 0.1  # 100 ms at PCM16 mono 24 kHz
-        if self._pending_audio_bytes < MIN_COMMIT_BYTES:
-            logger.debug(
-                "Skipping commit_audio — only %d bytes pending (<%d)",
-                self._pending_audio_bytes, int(MIN_COMMIT_BYTES),
-            )
-            self._pending_audio_bytes = 0
-            return
-        with contextlib.suppress(Exception):
-            await self._connection.input_audio_buffer.commit()
-            await self._connection.response.create()
+        logger.debug(
+            "commit_audio called (server_vad=on → no-op, %d bytes pending since reset)",
+            self._pending_audio_bytes,
+        )
         self._pending_audio_bytes = 0
 
     async def send_text(self, text: str) -> None:
