@@ -30,12 +30,16 @@ ENV HOME=/home/user \
 WORKDIR /home/user/app
 
 # Copy only dep manifests first — lets Docker cache ``uv sync`` across
-# subsequent builds when only the app code changes.
+# subsequent builds when only the app code changes. ``--no-install-project``
+# skips building our own package at this stage (which would fail because
+# pyproject.toml references README.md, not yet copied).
 COPY --chown=user:user pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --no-install-project
 
-# Now the rest of the project.
+# Now the rest of the project, then install the package itself (fast:
+# third-party deps are already resolved and present in the venv).
 COPY --chown=user:user . .
+RUN uv sync --frozen --no-dev
 
 EXPOSE 7860
 
