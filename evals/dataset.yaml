@@ -135,6 +135,21 @@ scenarios:
       - "Répond chaleureusement, pas de tool call inutile"
       - "Peut rebondir en proposant de l'aider sur sa journée"
 
+  - id: render_sales_chart
+    priority: nice_to_have
+    # Vérifie que l'agent utilise `render_sales_chart` dès que Madeleine
+    # demande un graphique / une évolution visuelle — et qu'il ne réinvente
+    # pas les chiffres à la main.
+    question: "Fais-moi un graphique de l'évolution des ventes de croissants."
+    expected_tools:
+      - render_sales_chart
+    must_mention:
+      - "croissant"
+    tone_criteria:
+      - "Appelle bien `render_sales_chart` (pas juste `get_sales_history`)"
+      - "Annonce brièvement le graphique au lieu de reciter tous les chiffres"
+      - "Ton chaleureux et concis"
+
   - id: cold_rainy_forecast
     priority: nice_to_have
     # Madeleine décrit la météo, mais `forecast_production` utilise EXCLUSIVEMENT

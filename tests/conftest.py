@@ -117,5 +117,6 @@ def mock_notion_in_tools(fake_stock, fake_sales, fake_catalog):
         patch("app.tools.forecast.list_stock", return_value=fake_stock),
         patch("app.tools.forecast.list_catalog", return_value=fake_catalog),
         patch("app.tools.forecast.list_sales", return_value=fake_sales),
+        patch("app.tools.charts.list_sales", return_value=fake_sales),
     ):
         yield

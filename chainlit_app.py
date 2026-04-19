@@ -61,6 +61,10 @@ async def set_starters() -> list[cl.Starter]:
             label="🥖 Production prévue demain",
             message="Qu'est-ce que je dois pétrir demain matin ? Donne-moi une prévision.",
         ),
+        cl.Starter(
+            label="📈 Graphique des ventes",
+            message="Fais-moi un graphique de l'évolution des ventes de croissants.",
+        ),
     ]
 
 
@@ -295,6 +299,52 @@ async def _render_tool_updates(update: dict) -> None:
                 label = f"{name} (status {status})"
             async with cl.Step(name=label, type="tool") as step:
                 step.output = _format_tool_output(content)
+
+            # If the tool output contains a Plotly spec (render_sales_chart →
+            # ``{"type": "chart", "figure": {...}, "title": "..."}``), surface
+            # the chart inline as a dedicated cl.Plotly element below the step.
+            await _maybe_render_chart(content)
+
+
+async def _maybe_render_chart(content: object) -> None:
+    """If the tool output is a chart payload, render it as cl.Plotly inline.
+
+    Tool-returned payload shape (produced by ``render_sales_chart``) ::
+
+        {"type": "chart", "figure": {...plotly spec...}, "title": "...", ...}
+
+    LangChain stringifies tool outputs, so ``content`` may arrive as a dict
+    already OR as its ``str(repr())``. We parse either form.
+    """
+    payload = content
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, json.JSONDecodeError):
+            try:
+                import ast as _ast
+                payload = _ast.literal_eval(payload)
+            except (ValueError, SyntaxError):
+                return
+
+    if not isinstance(payload, dict) or payload.get("type") != "chart":
+        return
+    figure_spec = payload.get("figure")
+    if not figure_spec:
+        return
+
+    try:
+        import plotly.graph_objects as go
+        fig = go.Figure(figure_spec)
+    except Exception:
+        logger.exception("Could not rebuild Plotly figure from tool output")
+        return
+
+    await cl.Message(
+        content=payload.get("summary") or "",
+        author="Madeleine",
+        elements=[cl.Plotly(name="sales_chart", figure=fig, display="inline")],
+    ).send()
 
 
 def _format_tool_output(content: object) -> str:

@@ -8,6 +8,7 @@ Naming convention: verbs in French when user-facing side effects
 read/query operations.
 """
 
+from app.tools.charts import render_sales_chart
 from app.tools.forecast import forecast_production
 from app.tools.helpers import calculate, get_notion_page_url
 from app.tools.notion_read import (
@@ -25,6 +26,7 @@ ALL_TOOLS = [
     forecast_production,
     calculate,
     get_notion_page_url,
+    render_sales_chart,
 ]
 
 __all__ = [
@@ -36,4 +38,5 @@ __all__ = [
     "get_product_catalog",
     "get_sales_history",
     "get_stock_ingredients",
+    "render_sales_chart",
 ]
