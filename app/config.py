@@ -23,11 +23,15 @@ class Settings(BaseSettings):
     llm_provider: Literal["gemma", "anthropic", "openai"] = "anthropic"
     llm_fallback_provider: Literal["gemma", "anthropic", "openai", ""] = "anthropic"
 
-    # Self-hosted on a DGX Spark via llama.cpp OpenAI-compatible endpoint.
-    # Actual weights = Gemma 4 26B MoE (Q4_K_M quantization).
     gemma_model: str = "gemma-4-26b-moe"
     anthropic_model: str = "claude-haiku-4-5"
     openai_model: str = "gpt-4.1-mini"
+
+    # OpenAI Realtime voice branch (chainlit_app_voice.py) only.
+    openai_realtime_model: str = "gpt-realtime"
+    openai_realtime_voice: str = "marin"   # "cedar" and "marin" are the GA voices
+    # Speech speed (0.5 = slow, 1.0 = natural-slow, 1.2 = default here, 1.5 = cap).
+    openai_realtime_speed: float = 1.2
 
     anthropic_api_key: str = ""
     openai_api_key: str = ""
@@ -61,7 +65,6 @@ class Settings(BaseSettings):
     # If set (non-empty), every outgoing email is redirected to this address
     # instead of the supplier's one from Notion — lets you test live Gmail
     # sends on your own inbox without ever spamming a fake/unknown domain.
-    # The original recipient is preserved in the subject + body footer.
     smtp_test_redirect_to: str = ""
 
     # Langfuse

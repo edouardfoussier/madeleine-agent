@@ -28,6 +28,7 @@ dependencies = [
     "structlog>=25.1.0",
     "plotly>=6.7.0",
     "markdown>=3.10.2",
+    "openai[realtime]>=2.30.0",
 ]
 
 [project.optional-dependencies]
