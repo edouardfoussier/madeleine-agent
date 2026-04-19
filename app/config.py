@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     smtp_live: bool = False
     gmail_user: str = ""
     gmail_app_password: str = ""
+    # If set (non-empty), every outgoing email is redirected to this address
+    # instead of the supplier's one from Notion — lets you test live Gmail
+    # sends on your own inbox without ever spamming a fake/unknown domain.
+    # The original recipient is preserved in the subject + body footer.
+    smtp_test_redirect_to: str = ""
 
     # Langfuse
     langfuse_enabled: bool = False

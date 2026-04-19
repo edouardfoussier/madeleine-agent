@@ -34,6 +34,23 @@ def send_email(
 
     host, port, user, password, from_addr = _resolve_smtp_config(s)
 
+    # Test redirect: if SMTP_TEST_REDIRECT_TO is set, override the recipient
+    # and surface the original destination in the subject + body footer so
+    # nothing ever leaves to an unintended inbox during testing.
+    original_to = to
+    redirected = False
+    if s.smtp_test_redirect_to:
+        to = s.smtp_test_redirect_to
+        subject = f"[TEST → {original_to}] {subject}"
+        body = (
+            f"{body}\n\n"
+            "----\n"
+            f"[TEST] Destinataire original : {original_to}\n"
+            "Cet email a été redirigé vers cette adresse par "
+            "SMTP_TEST_REDIRECT_TO dans .env (mode dev)."
+        )
+        redirected = True
+
     msg = EmailMessage()
     msg["From"] = from_addr
     msg["To"] = to
@@ -44,8 +61,9 @@ def send_email(
     msg.set_content(body)
 
     logger.info(
-        "Sending email to=%s subject=%s via host=%s live=%s",
+        "Sending email to=%s%s subject=%s via host=%s live=%s",
         to,
+        f" (original={original_to})" if redirected else "",
         subject,
         host,
         s.smtp_live,
@@ -66,6 +84,8 @@ def send_email(
         "host": host,
         "mode": "live" if s.smtp_live else "sandbox",
         "to": to,
+        "original_to": original_to if redirected else to,
+        "redirected": redirected,
         "subject": subject,
         "message_id": msg["Message-ID"],
     }
