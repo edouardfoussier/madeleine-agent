@@ -11,7 +11,7 @@ latex = false
 auto_tag_thread = true
 
 [features.audio]
-enabled = false
+enabled = true
 
 [UI]
 name = "Assistant Madeleine"
