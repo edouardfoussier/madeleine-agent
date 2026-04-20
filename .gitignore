@@ -25,6 +25,7 @@ docs/RESTITUTION.md
 docs/ORAL_SCRIPT.md
 docs/DEEP_DIVE.md
 docs/langchain_hands_on.ipynb
+docs/voice_hands_on.ipynb
 docs/adr/
 .ruff_cache/
 .mypy_cache/
