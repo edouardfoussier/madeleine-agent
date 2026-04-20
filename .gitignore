@@ -22,6 +22,7 @@ wheels/
 # Internal notes kept on disk for debrief / interviews but NOT pushed
 # to the public review repo (the reviewer only needs the README + code).
 docs/RESTITUTION.md
+docs/ORAL_SCRIPT.md
 docs/adr/
 .ruff_cache/
 .mypy_cache/

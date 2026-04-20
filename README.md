@@ -3,7 +3,7 @@
 > Agent IA conversationnel pour **Madeleine Croûton**, boulangère-pâtissière à *Saint-Germain-des-Croissants*.
 > Test technique **AI Sisters — Ingénieur IA Senior (FR)**.
 
-Ce repo contient un agent LangChain / LangGraph connecté à **4 tables sur Notion**, à **OpenWeatherMap** et à un **SMTP**, avec une interface **Chainlit** mobile-friendly **en texte + voix**. Le LLM est configurable via un sélecteur en chat settings — **Claude Haiku 4.5** par défaut, **GPT-4.1 mini**, ou **Gemma 4 26B MoE (Q4_K_M) self-hosted**. Le mode vocal repose sur l'API **OpenAI Realtime `gpt-realtime`**.
+Ce repo contient un agent **LangChain** (via `create_agent`, qui compile en interne un graph **LangGraph** — cf. [justification du choix](#pourquoi-langchaincreate_agent-et-pas-la-prebuilt-langgraph)) connecté à **4 tables sur Notion**, à **OpenWeatherMap** et à un **SMTP**, avec une interface **Chainlit** mobile-friendly **en texte + voix**. Le LLM est configurable via un sélecteur en chat settings — **Claude Haiku 4.5** par défaut, **GPT-4.1 mini**, ou **Gemma 4 26B MoE (Q4_K_M) self-hosted**. Le mode vocal repose sur l'API **OpenAI Realtime `gpt-realtime`**.
 
 > *« Moi, les ordinateurs, j'y comprends rien. Mais si votre machin peut me dire combien de baguettes pétrir demain matin à 4h sans que je me retrouve avec 200 pains rassis ou 3 baguettes pour tout le village… là, je suis preneuse. »*
 > — Madeleine
@@ -315,7 +315,9 @@ Le runtime reste sur les fichiers locaux (source de vérité versionnée en Git)
 
 ---
 
-## Ce qui suivrait en v2 (bonus)
+## Ce qui suivrait en v2 (backlog, **non implémenté**)
+
+> ⚠️ Tout ce qui suit est du backlog produit / techno. Aucun des tools listés ci-dessous n'existe aujourd'hui dans `ALL_TOOLS` — ce sont les évolutions naturelles si Madeleine adoptait l'outil au-delà d'un simple PoC.
 
 ### Nouvelles écritures côté métier
 | Idée | Impact |

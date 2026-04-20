@@ -144,5 +144,9 @@ def get_notion_page_url(
     for attr, label in targets:
         db_id = getattr(s, attr, None)
         if db_id:
-            links[label] = f"https://www.notion.so/{db_id}"
+            # Notion expects the UUID WITHOUT dashes in the URL path. Raw IDs
+            # straight from the Notion API come with dashes (``abc123-def4-...``)
+            # which *sometimes* redirect, sometimes 404. Strip them for
+            # consistency.
+            links[label] = f"https://www.notion.so/{db_id.replace('-', '')}"
     return {"links": links}
