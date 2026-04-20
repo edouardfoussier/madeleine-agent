@@ -23,6 +23,7 @@ wheels/
 # to the public review repo (the reviewer only needs the README + code).
 docs/RESTITUTION.md
 docs/ORAL_SCRIPT.md
+docs/DEEP_DIVE.md
 docs/adr/
 .ruff_cache/
 .mypy_cache/
