@@ -16,10 +16,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     UV_SYSTEM_PYTHON=1 \
-    UV_LINK_MODE=copy
+    UV_LINK_MODE=copy \
+    TZ=Europe/Paris
 
-# Install uv (~10 MB) — much faster than plain pip for this project.
-RUN pip install --no-cache-dir uv==0.9.8
+# Timezone data — without ``tzdata`` the slim image falls back to UTC, which
+# would make ``date.today()`` inside our tools disagree with the
+# Europe/Paris time shown in the system prompt between 00:00 and 02:00 CEST.
+# Also install ``uv`` (~10 MB) — much faster than plain pip for this project.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -fs /usr/share/zoneinfo/Europe/Paris /etc/localtime \
+    && pip install --no-cache-dir uv==0.9.8
 
 # HF requires a non-root user with UID 1000. Create it and hand ownership of
 # the working dir before switching.
